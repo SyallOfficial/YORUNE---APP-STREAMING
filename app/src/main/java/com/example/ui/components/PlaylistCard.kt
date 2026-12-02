@@ -114,6 +114,7 @@ fun PlaylistRowCard(
     playlist: Playlist,
     onClick: () -> Unit,
     onEditClick: (() -> Unit)? = null,
+    subtitleOverride: String? = null,
     highContrast: Boolean = false,
     modifier: Modifier = Modifier
 ) {
@@ -126,16 +127,25 @@ fun PlaylistRowCard(
             .testTag("library_playlist_${playlist.id}"),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(
-            modifier = Modifier
-                .size(48.dp)
-                .liquidGlass(cornerRadius = 12.dp, strong = true, highContrast = highContrast),
-            contentAlignment = Alignment.Center
-        ) {
-            if (playlist.isEditorial) {
-                SoreviaLogoMark(size = 24.dp)
-            } else {
-                Icon(Icons.AutoMirrored.Rounded.QueueMusic, null, tint = SoreviaTextPrimary)
+        if (!playlist.coverUrl.isNullOrBlank()) {
+            SongArtwork(
+                coverUrl = playlist.coverUrl,
+                title = playlist.name,
+                modifier = Modifier.size(50.dp),
+                cornerRadius = 12.dp
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .size(50.dp)
+                    .liquidGlass(cornerRadius = 12.dp, strong = true, highContrast = highContrast),
+                contentAlignment = Alignment.Center
+            ) {
+                if (playlist.isEditorial) {
+                    SoreviaLogoMark(size = 24.dp)
+                } else {
+                    Icon(Icons.AutoMirrored.Rounded.QueueMusic, null, tint = SoreviaTextPrimary)
+                }
             }
         }
         Spacer(modifier = Modifier.width(12.dp))
@@ -147,10 +157,22 @@ fun PlaylistRowCard(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+            val baseMeta = subtitleOverride ?: buildString {
+                append("${playlist.songIds.size} lagu")
+                append(
+                    when {
+                        playlist.isEditorial -> " • Publik"
+                        playlist.isPublic -> " • Publik"
+                        else -> " • Pribadi"
+                    }
+                )
+            }
             Text(
-                text = "${playlist.songIds.size} lagu" + if (playlist.isEditorial) " • Playlist Publik" else " • Playlist Anda",
+                text = baseMeta,
                 style = MaterialTheme.typography.bodySmall,
-                color = SoreviaTextSecondary
+                color = SoreviaTextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
         if (onEditClick != null && !playlist.isEditorial) {

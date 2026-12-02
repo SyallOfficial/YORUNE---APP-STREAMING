@@ -13,10 +13,12 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -25,6 +27,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.ui.theme.SoreviaAccent
 import com.example.ui.theme.SoreviaTextMuted
 import com.example.ui.theme.SoreviaTextPrimary
 import com.example.ui.theme.SoreviaTextSecondary
@@ -35,7 +38,8 @@ import com.example.ui.theme.liquidGlass
 fun SearchBar(
     query: String,
     onQueryChange: (String) -> Unit,
-    placeholder: String = "Cari lagu, artis, atau album...",
+    placeholder: String = "Cari lagu, artis, album...",
+    isLoading: Boolean = false,
     highContrast: Boolean = false,
     readOnlyAction: (() -> Unit)? = null,
     onSubmit: (() -> Unit)? = null,
@@ -48,7 +52,7 @@ fun SearchBar(
         .let { m ->
             if (readOnlyAction != null) m.glassClickable(onClick = readOnlyAction) else m
         }
-        .padding(horizontal = 16.dp, vertical = 10.dp)
+        .padding(start = 16.dp, end = 6.dp, top = 4.dp, bottom = 4.dp)
 
     Row(
         modifier = baseModifier,
@@ -69,7 +73,9 @@ fun SearchBar(
                 color = SoreviaTextSecondary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 10.dp)
             )
         } else {
             BasicTextField(
@@ -94,12 +100,26 @@ fun SearchBar(
                 },
                 modifier = Modifier
                     .weight(1f)
+                    .padding(vertical = 10.dp)
                     .testTag("explore_search_input")
             )
+            if (isLoading) {
+                CircularProgressIndicator(
+                    color = SoreviaAccent,
+                    strokeWidth = 2.dp,
+                    modifier = Modifier
+                        .padding(horizontal = 8.dp)
+                        .size(18.dp)
+                        .testTag("explore_search_bar_loading")
+                )
+            }
             if (query.isNotEmpty()) {
                 IconButton(
                     onClick = { onQueryChange("") },
-                    modifier = Modifier.size(36.dp)
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .size(48.dp)
+                        .testTag("explore_clear_search_btn")
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Clear,

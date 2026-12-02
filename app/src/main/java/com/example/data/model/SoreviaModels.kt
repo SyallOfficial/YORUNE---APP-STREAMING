@@ -6,8 +6,66 @@ enum class AppTab(val label: String) {
     HOME("Home"),
     EXPLORE("Explore"),
     LIBRARY("Library"),
-    FAVORITES("Favorites"),
+    LISTEN_TOGETHER("Dengar Bersama"),
     PROFILE("Profile")
+}
+
+enum class CollectionType(
+    val title: String,
+    val shortDescription: String
+) {
+    FAVORITES("Favorites", "Lagu favorit yang kamu sukai"),
+    DOWNLOADS("Unduhan", "Lagu tersimpan untuk diputar offline"),
+    DEVICE_LOCAL("Tersimpan di Perangkat", "Audio lokal langsung dari perangkatmu"),
+    TOP_50("Teratas Saya 50", "50 lagu yang paling sering kamu putar"),
+    UPLOADED("Diunggah", "File musik pribadi yang kamu tambahkan")
+}
+
+enum class DownloadStatus {
+    IDLE,
+    DOWNLOADING,
+    COMPLETED,
+    FAILED
+}
+
+data class DownloadProgressState(
+    val songId: String,
+    val status: DownloadStatus,
+    val progress: Float = 0f,
+    val bytesDownloaded: Long = 0L,
+    val totalBytes: Long = 0L,
+    val errorMessage: String? = null
+)
+
+data class DownloadedTrackInfo(
+    val song: Song,
+    val localFilePath: String,
+    val localCoverPath: String? = null,
+    val fileSizeBytes: Long = 0L,
+    val downloadedAt: Long = System.currentTimeMillis(),
+    val status: DownloadStatus = DownloadStatus.COMPLETED
+)
+
+data class TopTrackEntry(
+    val rank: Int,
+    val song: Song,
+    val playCount: Int,
+    val lastPlayedAt: Long = 0L
+)
+
+data class UploadedTrackEntry(
+    val song: Song,
+    val localFilePath: String,
+    val fileSizeBytes: Long = 0L,
+    val mimeType: String = "audio/*",
+    val importedAt: Long = System.currentTimeMillis()
+)
+
+enum class PlaylistSortOption(val label: String) {
+    CUSTOM("Urutan Playlist"),
+    TITLE_AZ("Judul A–Z"),
+    ARTIST_AZ("Artis A–Z"),
+    DURATION("Durasi")
 }
 
 enum class StreamingQuality(
@@ -40,10 +98,10 @@ enum class ExploreFilter(val label: String) {
 enum class LibraryFilter(val label: String) {
     ALL("Semua"),
     PLAYLISTS("Playlist"),
-    LIKED("Lagu Disukai"),
-    ALBUMS("Album Tersimpan"),
-    ARTISTS("Artis Diikuti"),
-    LOCAL("Musik Lokal"),
+    LIKED("Favorites"),
+    LOCAL("Koleksi Lokal"),
+    ALBUMS("Album"),
+    ARTISTS("Artis"),
     HISTORY("Baru Diputar")
 }
 
@@ -244,4 +302,26 @@ fun formatDuration(ms: Long): String {
     val minutes = totalSeconds / 60L
     val seconds = totalSeconds % 60L
     return String.format(Locale.US, "%d:%02d", minutes, seconds)
+}
+
+fun formatTotalDuration(totalMs: Long): String {
+    if (totalMs <= 0L) return "0 mnt"
+    val totalMinutes = (totalMs / 60_000L).coerceAtLeast(1L)
+    val hours = totalMinutes / 60L
+    val minutes = totalMinutes % 60L
+    return if (hours > 0L) {
+        if (minutes > 0L) "$hours j $minutes mnt" else "$hours j"
+    } else {
+        "$totalMinutes mnt"
+    }
+}
+
+fun formatFileSize(bytes: Long): String {
+    if (bytes <= 0L) return "0 KB"
+    val kb = bytes / 1024.0
+    if (kb < 1024.0) return String.format(Locale.US, "%.0f KB", kb.coerceAtLeast(1.0))
+    val mb = kb / 1024.0
+    if (mb < 1024.0) return String.format(Locale.US, "%.1f MB", mb)
+    val gb = mb / 1024.0
+    return String.format(Locale.US, "%.2f GB", gb)
 }

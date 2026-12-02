@@ -78,3 +78,29 @@ data class ListeningHistoryEntity(
     val playedAt: Long = System.currentTimeMillis(),
     val lastPositionMs: Long = 0L
 )
+
+@Entity(tableName = "downloaded_songs")
+data class DownloadedSongEntity(
+    @PrimaryKey val songId: String,
+    val localFilePath: String,
+    val localCoverPath: String? = null,
+    val fileSizeBytes: Long = 0L,
+    val status: String = "COMPLETED",
+    val downloadedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "uploaded_songs")
+data class UploadedSongEntity(
+    @PrimaryKey val songId: String,
+    val localFilePath: String,
+    val fileSizeBytes: Long = 0L,
+    val mimeType: String = "audio/*",
+    val importedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "track_play_stats")
+data class TrackPlayStatEntity(
+    @PrimaryKey val songId: String,
+    val playCount: Int = 0,
+    val lastPlayedAt: Long = System.currentTimeMillis()
+)

@@ -9,6 +9,10 @@ import android.net.Uri
 import android.util.Patterns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.domain.GreetingCalculator
+import com.example.data.domain.HomeDiscoveryEngine
+import com.example.data.domain.SearchHistorySanitizer
+import com.example.data.domain.WibTimeUtils
 import com.example.data.local.SoreviaDatabase
 import com.example.data.local.UserPreferencesRepository
 import com.example.data.model.Album
@@ -17,18 +21,38 @@ import com.example.data.model.AppTab
 import com.example.data.model.Artist
 import com.example.data.model.ArtistDetail
 import com.example.data.model.AuthUiState
+import com.example.data.model.BmkgRegion
+import com.example.data.model.CollectionType
+import com.example.data.model.DiscoveryDetailModalState
+import com.example.data.model.DownloadProgressState
+import com.example.data.model.DownloadedTrackInfo
 import com.example.data.model.ExploreFilter
+import com.example.data.model.GenreCategory
+import com.example.data.model.GreetingInfo
+import com.example.data.model.HomeSectionState
 import com.example.data.model.LibraryFilter
+import com.example.data.model.ListenTogetherUiState
+import com.example.data.model.ListeningStreakState
+import com.example.data.model.LivePerformanceItem
 import com.example.data.model.LyricsState
+import com.example.data.model.MoodCategory
 import com.example.data.model.MusicSourceType
+import com.example.data.model.MusicVideoItem
 import com.example.data.model.PlayerState
 import com.example.data.model.Playlist
+import com.example.data.model.PlaylistSortOption
 import com.example.data.model.RepeatMode
+import com.example.data.model.RoomTabSection
 import com.example.data.model.Song
+import com.example.data.model.SongMix
 import com.example.data.model.SortOption
 import com.example.data.model.StreamingQuality
+import com.example.data.model.TopTrackEntry
+import com.example.data.model.UploadedTrackEntry
 import com.example.data.model.UserSession
+import com.example.data.model.WeatherSectionState
 import com.example.data.remote.AuthResult
+import com.example.data.remote.BmkgWeatherService
 import com.example.data.remote.SoreviaMusicApiService
 import com.example.data.remote.SupabaseAuthService
 import com.example.data.remote.SupabaseConfig
@@ -36,6 +60,8 @@ import com.example.data.remote.SupabaseDatabaseService
 import com.example.data.repository.SoreviaRepository
 import com.example.data.source.CatalogMetadataExtractor
 import com.example.data.source.LocalMusicScanner
+import com.example.data.source.SoreviaDownloadManager
+import com.example.data.source.SoreviaUploadManager
 import com.example.data.source.SupabaseCatalogAdapter
 import com.example.player.SoreviaPlayerController
 import kotlinx.coroutines.Job
@@ -48,8 +74,8 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import java.util.Calendar
 
 private val DEFAULT_TRENDING_SEARCHES = listOf(
     "Trending 2026",
@@ -82,6 +108,28 @@ data class SoreviaUiState(
     val isSupabaseConfigured: Boolean = SupabaseConfig.isConfigured,
     val currentTab: AppTab = AppTab.HOME,
     val greeting: String = "Selamat mendengarkan",
+    val greetingInfo: GreetingInfo = GreetingInfo(),
+    val weatherSection: WeatherSectionState = WeatherSectionState(),
+    val streakState: ListeningStreakState = ListeningStreakState(),
+    val artistsForYou: List<Artist> = emptyList(),
+    val andalanmuTitle: String = "Andalanmu",
+    val andalanmuSubtitle: String = "",
+    val andalanmuIsPersonalized: Boolean = false,
+    val andalanmuSongs: List<Song> = emptyList(),
+    val listenersSubtitle: String = "",
+    val listenersSongs: List<Song> = emptyList(),
+    val listenersArtists: List<Artist> = emptyList(),
+    val songMixes: List<SongMix> = emptyList(),
+    val trendingSection: HomeSectionState<Song> = HomeSectionState(isLoading = true),
+    val coversRemixesSection: HomeSectionState<CoverRemixTrack> = HomeSectionState(isLoading = true),
+    val indonesiaHitsSection: HomeSectionState<Song> = HomeSectionState(isLoading = true),
+    val newReleasesSection: HomeSectionState<Song> = HomeSectionState(isLoading = true),
+    val musicVideosSection: HomeSectionState<MusicVideoItem> = HomeSectionState(isLoading = true),
+    val livePerformancesSection: HomeSectionState<LivePerformanceItem> = HomeSectionState(isLoading = true),
+    val moodCategories: List<MoodCategory> = HomeDiscoveryEngine.MOODS,
+    val genreCategories: List<GenreCategory> = HomeDiscoveryEngine.GENRES,
+    val showBmkgCityPickerModal: Boolean = false,
+    val discoveryDetailModal: DiscoveryDetailModalState? = null,
     val allSongs: List<Song> = emptyList(),
     val localSongs: List<Song> = emptyList(),
     val favoriteSongs: List<Song> = emptyList(),
@@ -124,11 +172,26 @@ data class SoreviaUiState(
     val isPlayerExpanded: Boolean = false,
     val selectedPlaylist: Playlist? = null,
     val editingPlaylist: Playlist? = null,
+    val playlistToDeleteConfirm: Playlist? = null,
+    val playlistForAddSongs: Playlist? = null,
+    val addSongsSearchQuery: String = "",
+    val addSongsSearchResults: List<Song> = emptyList(),
+    val isSearchingAddSongs: Boolean = false,
+    val playlistDetailSort: PlaylistSortOption = PlaylistSortOption.CUSTOM,
+    val activeCollectionDetail: CollectionType? = null,
+    val collectionSort: SortOption = SortOption.RECENT,
+    val downloadedTracks: List<DownloadedTrackInfo> = emptyList(),
+    val downloadProgressMap: Map<String, DownloadProgressState> = emptyMap(),
+    val deviceLocalSongs: List<Song> = emptyList(),
+    val uploadedTracks: List<UploadedTrackEntry> = emptyList(),
+    val top50Tracks: List<TopTrackEntry> = emptyList(),
+    val editingUploadedTrack: UploadedTrackEntry? = null,
     val songForPlaylistPicker: Song? = null,
     val showCreatePlaylistDialog: Boolean = false,
     val showEditProfileDialog: Boolean = false,
     val showQueueSheet: Boolean = false,
     val showAuthGate: Boolean = false,
+    val listenTogether: ListenTogetherUiState = ListenTogetherUiState(),
     val toastMessage: String? = null
 )
 
@@ -140,7 +203,11 @@ class SoreviaViewModel(application: Application) : AndroidViewModel(application)
     private val dbService = SupabaseDatabaseService()
     private val supabaseAdapter = SupabaseCatalogAdapter(dbService)
     private val localScanner = LocalMusicScanner(application)
+    private val downloadManager = SoreviaDownloadManager(application)
+    private val uploadManager = SoreviaUploadManager(application)
     private val musicApiService = SoreviaMusicApiService()
+
+    private val bmkgWeatherService = BmkgWeatherService()
 
     private val repository = SoreviaRepository(
         dao = database.soreviaDao(),
@@ -149,14 +216,26 @@ class SoreviaViewModel(application: Application) : AndroidViewModel(application)
         dbService = dbService,
         supabaseAdapter = supabaseAdapter,
         localScanner = localScanner,
-        musicApiService = musicApiService
+        downloadManager = downloadManager,
+        uploadManager = uploadManager,
+        musicApiService = musicApiService,
+        bmkgWeatherService = bmkgWeatherService
     )
 
     private val _localUi = MutableStateFlow(LocalUiControls())
     private val _isOnline = MutableStateFlow(checkCurrentConnectivity(application))
+    private val _wibNowMs = MutableStateFlow(System.currentTimeMillis())
+    private val homeCoordinator = Phase6HomeCoordinator(
+        context = application,
+        repository = repository,
+        scope = viewModelScope,
+        isOnline = { _isOnline.value }
+    )
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var wibTickerJob: Job? = null
     private var suggestJob: Job? = null
     private var searchJob: Job? = null
+    private var addSongsSearchJob: Job? = null
     private var lyricsJob: Job? = null
     private var artistDetailJob: Job? = null
     private var albumDetailJob: Job? = null
@@ -171,12 +250,29 @@ class SoreviaViewModel(application: Application) : AndroidViewModel(application)
             }
             loadLyricsForSong(song)
         },
+        onQualifiedPlay = { song ->
+            viewModelScope.launch {
+                repository.recordQualifiedTrackPlay(song)
+            }
+        },
+        resolveOfflineAudioUri = { song ->
+            repository.resolveOfflineAudioPathIfAvailable(song.id)
+        },
         resolveAudioStreamUrl = { song ->
             repository.resolveAudioStreamUrl(song)
         },
         onStreamFailure = { song ->
             repository.invalidateAudioStreamCache(song)
         }
+    )
+
+    private val listenTogetherCoordinator = Phase9ListenTogetherCoordinator(
+        repository = repository,
+        playerController = playerController,
+        scope = viewModelScope,
+        isOnline = { _isOnline.value },
+        onShowToast = { msg -> showToast(msg) },
+        onRequireAuth = { setShowAuthGate(true) }
     )
 
     private val userLibraryPrefsFlow: Flow<UserLibraryPrefs> = combine(
@@ -203,6 +299,23 @@ class SoreviaViewModel(application: Application) : AndroidViewModel(application)
         repository.remoteAlbumsFlow
     ) { artists, albums -> artists to albums }
 
+    private val uiControlPairFlow: Flow<UiControlBundle> = combine(
+        _localUi,
+        homeCoordinator.slice,
+        _wibNowMs,
+        listenTogetherCoordinator.state
+    ) { local, phase6, wibNowMs, phase9 -> UiControlBundle(local, phase6, wibNowMs, phase9) }
+
+    private val phase8CollectionsFlow: Flow<Phase8CollectionsBundle> = combine(
+        repository.downloadedTracksFlow,
+        repository.downloadProgressFlow,
+        repository.deviceLocalSongsFlow,
+        repository.uploadedTracksFlow,
+        repository.top50TracksFlow
+    ) { downloads, progressMap, deviceLocal, uploaded, top50 ->
+        Phase8CollectionsBundle(downloads, progressMap, deviceLocal, uploaded, top50)
+    }
+
     val uiState: StateFlow<SoreviaUiState> = combine(
         repository.sessionFlow,
         repository.songsFlow,
@@ -211,7 +324,8 @@ class SoreviaViewModel(application: Application) : AndroidViewModel(application)
         userLibraryPrefsFlow,
         playerAndConfigFlow,
         catalogMetaFlow,
-        _localUi
+        uiControlPairFlow,
+        phase8CollectionsFlow
     ) { values ->
         val session = values[0] as UserSession
         @Suppress("UNCHECKED_CAST")
@@ -224,7 +338,12 @@ class SoreviaViewModel(application: Application) : AndroidViewModel(application)
         val config = values[5] as PlayerAndConfig
         @Suppress("UNCHECKED_CAST")
         val remoteMeta = values[6] as Pair<List<Artist>, List<Album>>
-        val local = values[7] as LocalUiControls
+        val controlBundle = values[7] as UiControlBundle
+        val phase8 = values[8] as Phase8CollectionsBundle
+        val local = controlBundle.local
+        val phase6 = controlBundle.phase6
+        val wibNowMs = controlBundle.wibNowMs
+        val phase9 = controlBundle.phase9
 
         val songMap = allSongs.associateBy { it.id }
         val favoriteIdSet = allSongs.asSequence().filter { it.isFavorite }.map { it.id }.toSet()
@@ -297,6 +416,68 @@ class SoreviaViewModel(application: Application) : AndroidViewModel(application)
             playlists.firstOrNull { it.id == id }
         }
 
+        val greetingInfo = GreetingCalculator.computeGreeting(
+            rawUserName = session.fullName,
+            nowMs = wibNowMs,
+            timeZone = WibTimeUtils.ZONE_WIB
+        )
+        val artistsForYou = HomeDiscoveryEngine.curateArtistsForYou(
+            allArtists = artists,
+            allSongs = allSongs,
+            favoriteSongs = favoriteSongs,
+            history = history,
+            searchHistory = libPrefs.searchHistory
+        )
+        val andalanmu = HomeDiscoveryEngine.curateAndalanmu(
+            allSongs = allSongs,
+            favoriteSongs = favoriteSongs,
+            history = history,
+            searchHistory = libPrefs.searchHistory
+        )
+        val listeners = HomeDiscoveryEngine.curateListenersSection(
+            allSongs = allSongs,
+            allArtists = artists,
+            favoriteSongs = favoriteSongs,
+            history = history
+        )
+        val songMixes = HomeDiscoveryEngine.buildSongMixes(
+            allSongs = allSongs,
+            favoriteSongs = favoriteSongs,
+            recentSongs = recentSongs,
+            editorialPlaylists = popularPlaylists
+        )
+
+        val liveWeather = phase6.weather.copy(
+            songs = phase6.weather.songs.map { it.copy(isFavorite = favoriteIdSet.contains(it.id)) }
+        )
+        val liveTrending = phase6.sections.trending.copy(
+            items = phase6.sections.trending.items.map { it.copy(isFavorite = favoriteIdSet.contains(it.id)) }
+        )
+        val liveCoversRemixes = phase6.sections.coversRemixes.copy(
+            items = phase6.sections.coversRemixes.items.map {
+                it.copy(song = it.song.copy(isFavorite = favoriteIdSet.contains(it.song.id)))
+            }
+        )
+        val liveIndonesiaHits = phase6.sections.indonesiaHits.copy(
+            items = phase6.sections.indonesiaHits.items.map { it.copy(isFavorite = favoriteIdSet.contains(it.id)) }
+        )
+        val liveNewReleases = phase6.sections.newReleases.copy(
+            items = phase6.sections.newReleases.items.map { it.copy(isFavorite = favoriteIdSet.contains(it.id)) }
+        )
+        val liveMusicVideos = phase6.sections.musicVideos.copy(
+            items = phase6.sections.musicVideos.items.map { mv ->
+                mv.copy(song = mv.song.copy(isFavorite = favoriteIdSet.contains(mv.song.id)))
+            }
+        )
+        val livePerformances = phase6.sections.livePerformances.copy(
+            items = phase6.sections.livePerformances.items.map { lp ->
+                lp.copy(song = lp.song.copy(isFavorite = favoriteIdSet.contains(lp.song.id)))
+            }
+        )
+        val liveDiscoveryModal = phase6.discoveryDetailModal?.let { modal ->
+            modal.copy(songs = modal.songs.map { it.copy(isFavorite = favoriteIdSet.contains(it.id)) })
+        }
+
         SoreviaUiState(
             isBootstrapping = local.isBootstrapping,
             isRefreshingCatalog = local.isRefreshingCatalog,
@@ -304,7 +485,27 @@ class SoreviaViewModel(application: Application) : AndroidViewModel(application)
             isOnline = config.isOnline,
             isSupabaseConfigured = SupabaseConfig.isConfigured,
             currentTab = local.currentTab,
-            greeting = computeTimeGreeting(),
+            greeting = greetingInfo.timePeriodGreeting,
+            greetingInfo = greetingInfo,
+            weatherSection = liveWeather,
+            streakState = phase6.streak,
+            artistsForYou = artistsForYou,
+            andalanmuTitle = andalanmu.sectionTitle,
+            andalanmuSubtitle = andalanmu.subtitle,
+            andalanmuIsPersonalized = andalanmu.isPersonalized,
+            andalanmuSongs = andalanmu.songs,
+            listenersSubtitle = listeners.subtitle,
+            listenersSongs = listeners.songs,
+            listenersArtists = listeners.featuredArtists,
+            songMixes = songMixes,
+            trendingSection = liveTrending,
+            coversRemixesSection = liveCoversRemixes,
+            indonesiaHitsSection = liveIndonesiaHits,
+            newReleasesSection = liveNewReleases,
+            musicVideosSection = liveMusicVideos,
+            livePerformancesSection = livePerformances,
+            showBmkgCityPickerModal = phase6.showCityPickerModal,
+            discoveryDetailModal = liveDiscoveryModal,
             allSongs = allSongs,
             localSongs = localSongs,
             favoriteSongs = favoriteSongs,
@@ -347,11 +548,26 @@ class SoreviaViewModel(application: Application) : AndroidViewModel(application)
             isPlayerExpanded = local.isPlayerExpanded,
             selectedPlaylist = updatedSelectedPlaylist,
             editingPlaylist = local.editingPlaylist,
+            playlistToDeleteConfirm = local.playlistToDeleteConfirm,
+            playlistForAddSongs = local.playlistForAddSongs?.let { pl -> playlists.firstOrNull { it.id == pl.id } ?: pl },
+            addSongsSearchQuery = local.addSongsSearchQuery,
+            addSongsSearchResults = local.addSongsSearchResults.map { s -> s.copy(isFavorite = favoriteIdSet.contains(s.id)) },
+            isSearchingAddSongs = local.isSearchingAddSongs,
+            playlistDetailSort = local.playlistDetailSort,
+            activeCollectionDetail = local.activeCollectionDetail,
+            collectionSort = local.collectionSort,
+            downloadedTracks = phase8.downloads,
+            downloadProgressMap = phase8.progressMap,
+            deviceLocalSongs = phase8.deviceLocalSongs,
+            uploadedTracks = phase8.uploadedTracks,
+            top50Tracks = phase8.top50Tracks,
+            editingUploadedTrack = local.editingUploadedTrack,
             songForPlaylistPicker = local.songForPlaylistPicker,
             showCreatePlaylistDialog = local.showCreatePlaylistDialog,
             showEditProfileDialog = local.showEditProfileDialog,
             showQueueSheet = local.showQueueSheet,
             showAuthGate = local.showAuthGate,
+            listenTogether = phase9,
             toastMessage = local.toastMessage
         )
     }.stateIn(
@@ -362,6 +578,8 @@ class SoreviaViewModel(application: Application) : AndroidViewModel(application)
 
     init {
         registerNetworkMonitor(application)
+        startWibClockTicker()
+        homeCoordinator.observeInitialCachedStreak()
         viewModelScope.launch {
             repository.initializeLocalState()
             val shuffle = repository.shuffleFlow.first()
@@ -381,10 +599,22 @@ class SoreviaViewModel(application: Application) : AndroidViewModel(application)
             }
             _localUi.update { it.copy(isBootstrapping = false) }
 
+            val session = repository.sessionFlow.first()
+            listenTogetherCoordinator.onSessionChanged(session)
+            if (session.hasActiveAccess) {
+                homeCoordinator.syncDailyStreak(session)
+            }
+            homeCoordinator.initializeHomeDiscovery(forceRefresh = false)
+
             if (_isOnline.value) {
                 _localUi.update { it.copy(isRefreshingCatalog = true) }
                 repository.initializeCatalog()
                 _localUi.update { it.copy(isRefreshingCatalog = false) }
+            }
+        }
+        viewModelScope.launch {
+            repository.sessionFlow.collect { latestSession ->
+                listenTogetherCoordinator.onSessionChanged(latestSession)
             }
         }
     }
@@ -397,22 +627,81 @@ class SoreviaViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             _localUi.update { it.copy(isRefreshingCatalog = true) }
             val loaded = repository.refreshCatalog()
+            homeCoordinator.initializeHomeDiscovery(forceRefresh = true)
             _localUi.update { it.copy(isRefreshingCatalog = false) }
             if (!silent) {
                 showToast(
-                    if (loaded) "Katalog musik berhasil diperbarui."
+                    if (loaded) "Katalog musik & Beranda berhasil diperbarui."
                     else "Gagal memuat katalog dari API musik. Coba lagi sebentar."
                 )
             }
         }
     }
 
+    fun selectBmkgCity(region: BmkgRegion) = homeCoordinator.selectManualBmkgCity(region)
+    fun setShowBmkgCityPicker(show: Boolean) = homeCoordinator.setShowCityPickerModal(show)
+    fun onLocationPermissionResult(granted: Boolean) = homeCoordinator.onLocationPermissionResult(granted)
+    fun refreshWeatherNow() = homeCoordinator.loadWeatherSection(forceRefresh = true)
+    fun retryHomeSection(sectionKey: String) = homeCoordinator.retrySection(sectionKey)
+    fun openMixDetail(mix: SongMix) = homeCoordinator.openMixDetail(mix)
+    fun openMoodDetail(mood: MoodCategory) = homeCoordinator.openMoodDetail(mood)
+    fun openGenreDetail(genre: GenreCategory) = homeCoordinator.openGenreDetail(genre)
+    fun loadMoreDiscoveryCategory() = homeCoordinator.loadMoreCategorySongs()
+    fun retryDiscoveryDetail() = homeCoordinator.retryDiscoveryDetail()
+    fun closeDiscoveryDetail() = homeCoordinator.closeDiscoveryDetail()
+    fun syncDailyStreakNow() {
+        viewModelScope.launch {
+            val session = repository.sessionFlow.first()
+            homeCoordinator.syncDailyStreak(session)
+        }
+    }
+
+    // Phase 9 — Dengar Bersama (Listening Room) Actions
+    fun openCreateRoomModal() = listenTogetherCoordinator.openCreateRoomModal()
+    fun dismissCreateRoomModal() = listenTogetherCoordinator.dismissCreateRoomModal()
+    fun openJoinRoomModal() = listenTogetherCoordinator.openJoinRoomModal()
+    fun dismissJoinRoomModal() = listenTogetherCoordinator.dismissJoinRoomModal()
+    fun dismissPendingCreatedRoomPrompt() = listenTogetherCoordinator.dismissPendingCreatedRoomPrompt()
+    fun selectRoomTabSection(section: RoomTabSection) = listenTogetherCoordinator.selectTabSection(section)
+    fun createListeningRoom(roomName: String) = listenTogetherCoordinator.createRoom(roomName)
+    fun joinListeningRoom(code: String) = listenTogetherCoordinator.joinRoom(code)
+    fun leaveOrCloseListeningRoom() = listenTogetherCoordinator.leaveOrCloseRoom()
+    fun hostCloseListeningRoom() = listenTogetherCoordinator.hostCloseRoom()
+    fun exitAfterRoomEnded() = listenTogetherCoordinator.exitAfterRoomEnded()
+    fun hostPlayRoomTrack(song: Song) = listenTogetherCoordinator.hostPlayTrack(song)
+    fun openAddSongToRoomModal() = listenTogetherCoordinator.openAddSongModal()
+    fun closeAddSongToRoomModal() = listenTogetherCoordinator.closeAddSongModal()
+    fun setAddSongToRoomSearchQuery(query: String) = listenTogetherCoordinator.setAddSongSearchQuery(query)
+    fun hostAddSongToRoomQueue(song: Song) = listenTogetherCoordinator.hostAddSongToQueue(song)
+    fun hostPlayNextInRoomQueue(song: Song) = listenTogetherCoordinator.hostPlayNextInQueue(song)
+    fun hostRemoveRoomQueueItem(itemId: String) = listenTogetherCoordinator.hostRemoveQueueItem(itemId)
+    fun hostMoveRoomQueueItem(fromPos: Int, toPos: Int) = listenTogetherCoordinator.hostMoveQueueItem(fromPos, toPos)
+    fun hostKickRoomMember(userId: String) = listenTogetherCoordinator.hostKickMember(userId)
+    fun sendRoomChatMessage(rawText: String, onAccepted: () -> Unit = {}) =
+        listenTogetherCoordinator.sendChatMessage(rawText, onAccepted)
+    fun clearRoomChatError() = listenTogetherCoordinator.clearChatError()
+    fun loadOlderRoomChatMessages() = listenTogetherCoordinator.loadOlderChatMessages()
+    fun retryLoadRoomMessages() = listenTogetherCoordinator.retryLoadMessages()
+    fun notifyToast(message: String) = showToast(message)
+
     fun selectTab(tab: AppTab) {
-        _localUi.update { it.copy(currentTab = tab, selectedPlaylistId = null) }
+        _localUi.update {
+            it.copy(
+                currentTab = tab,
+                selectedPlaylistId = null,
+                activeCollectionDetail = null
+            )
+        }
     }
 
     fun openExploreFromHome(initialQuery: String? = null) {
-        _localUi.update { it.copy(currentTab = AppTab.EXPLORE, selectedPlaylistId = null) }
+        _localUi.update {
+            it.copy(
+                currentTab = AppTab.EXPLORE,
+                selectedPlaylistId = null,
+                activeCollectionDetail = null
+            )
+        }
         if (!initialQuery.isNullOrBlank()) {
             setSearchQuery(initialQuery)
             submitSearchQuery(initialQuery)
@@ -420,8 +709,10 @@ class SoreviaViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun setSearchQuery(query: String) {
+        val cleaned = query.trim()
+        val prevQuery = _localUi.value.searchQuery.trim()
         _localUi.update { state ->
-            if (query.trim().isEmpty()) {
+            if (cleaned.isEmpty()) {
                 suggestJob?.cancel()
                 searchJob?.cancel()
                 state.copy(
@@ -435,11 +726,13 @@ class SoreviaViewModel(application: Application) : AndroidViewModel(application)
                     remoteSearchAlbums = emptyList()
                 )
             } else {
+                if (!cleaned.equals(prevQuery, ignoreCase = true)) {
+                    searchJob?.cancel()
+                }
                 state.copy(searchQuery = query)
             }
         }
 
-        val cleaned = query.trim()
         if (cleaned.length < 2 || !_isOnline.value) {
             suggestJob?.cancel()
             _localUi.update { it.copy(searchSuggestions = emptyList()) }
@@ -448,7 +741,7 @@ class SoreviaViewModel(application: Application) : AndroidViewModel(application)
 
         suggestJob?.cancel()
         suggestJob = viewModelScope.launch {
-            delay(300L)
+            delay(350L)
             repository.fetchSearchSuggestions(cleaned).onSuccess { items ->
                 if (_localUi.value.searchQuery.trim() == cleaned) {
                     _localUi.update { it.copy(searchSuggestions = items) }
@@ -457,10 +750,52 @@ class SoreviaViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun submitSearchQuery(query: String = uiState.value.searchQuery) {
+    fun submitSearchQuery(
+        query: String = uiState.value.searchQuery,
+        forceRefresh: Boolean = false
+    ) {
         val cleaned = query.trim()
-        if (cleaned.length < 2) return
+        if (cleaned.length < 2) {
+            _localUi.update {
+                it.copy(
+                    searchQuery = query,
+                    remoteSearchQuery = "",
+                    isSearchingRemote = false,
+                    searchError = null,
+                    searchSuggestions = emptyList(),
+                    remoteSearchSongs = emptyList(),
+                    remoteSearchArtists = emptyList(),
+                    remoteSearchAlbums = emptyList()
+                )
+            }
+            return
+        }
         suggestJob?.cancel()
+
+        val currentLocal = _localUi.value
+        val alreadyHasSameCompletedSearch = !forceRefresh &&
+            currentLocal.remoteSearchQuery.equals(cleaned, ignoreCase = true) &&
+            currentLocal.searchError == null &&
+            !currentLocal.isSearchingRemote &&
+            (currentLocal.remoteSearchSongs.isNotEmpty() ||
+                currentLocal.remoteSearchArtists.isNotEmpty() ||
+                currentLocal.remoteSearchAlbums.isNotEmpty())
+
+        if (alreadyHasSameCompletedSearch) {
+            _localUi.update { it.copy(searchQuery = cleaned, searchSuggestions = emptyList()) }
+            SearchHistorySanitizer.sanitize(cleaned)?.let { safeQuery ->
+                viewModelScope.launch { repository.addSearchHistory(safeQuery) }
+            }
+            return
+        }
+
+        if (!forceRefresh &&
+            currentLocal.isSearchingRemote &&
+            currentLocal.remoteSearchQuery.equals(cleaned, ignoreCase = true)
+        ) {
+            return
+        }
+
         _localUi.update {
             it.copy(
                 searchQuery = cleaned,
@@ -469,9 +804,24 @@ class SoreviaViewModel(application: Application) : AndroidViewModel(application)
                 searchError = null
             )
         }
-        viewModelScope.launch { repository.addSearchHistory(cleaned) }
 
         if (!_isOnline.value) {
+            val localState = uiState.value
+            val qLower = cleaned.lowercase()
+            val hasLocalMatch = localState.allSongs.any {
+                it.title.lowercase().contains(qLower) ||
+                    it.artistName.lowercase().contains(qLower) ||
+                    it.albumTitle.lowercase().contains(qLower)
+            } || localState.artists.any {
+                it.name.lowercase().contains(qLower)
+            } || localState.albums.any {
+                it.title.lowercase().contains(qLower)
+            }
+            if (hasLocalMatch) {
+                SearchHistorySanitizer.sanitize(cleaned)?.let { safeQuery ->
+                    viewModelScope.launch { repository.addSearchHistory(safeQuery) }
+                }
+            }
             _localUi.update {
                 it.copy(
                     isSearchingRemote = false,
@@ -487,6 +837,9 @@ class SoreviaViewModel(application: Application) : AndroidViewModel(application)
             val result = repository.searchMusic(cleaned, type = "all")
             if (_localUi.value.remoteSearchQuery != cleaned) return@launch
             result.onSuccess { res ->
+                SearchHistorySanitizer.sanitize(cleaned)?.let { safeQuery ->
+                    repository.addSearchHistory(safeQuery)
+                }
                 _localUi.update {
                     it.copy(
                         isSearchingRemote = false,
@@ -794,7 +1147,24 @@ class SoreviaViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun openPlaylist(playlist: Playlist?) {
-        _localUi.update { it.copy(selectedPlaylistId = playlist?.id) }
+        _localUi.update {
+            it.copy(
+                selectedPlaylistId = playlist?.id,
+                playlistDetailSort = PlaylistSortOption.CUSTOM
+            )
+        }
+    }
+
+    fun openCollectionDetail(type: CollectionType?) {
+        _localUi.update { it.copy(activeCollectionDetail = type) }
+    }
+
+    fun setCollectionSort(sort: SortOption) {
+        _localUi.update { it.copy(collectionSort = sort) }
+    }
+
+    fun setPlaylistDetailSort(sort: PlaylistSortOption) {
+        _localUi.update { it.copy(playlistDetailSort = sort) }
     }
 
     fun setEditingPlaylist(playlist: Playlist?) {
@@ -834,6 +1204,15 @@ class SoreviaViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun playSong(song: Song, contextQueue: List<Song> = uiState.value.allSongs) {
+        val roomState = listenTogetherCoordinator.state.value
+        if (roomState.isInRoom && roomState.activeRoom?.isActive == true) {
+            if (roomState.isHost) {
+                listenTogetherCoordinator.hostPlayTrack(song)
+            } else {
+                showToast("Anda berada di room Dengar Bersama. Keluar room untuk memutar lagu sendiri.")
+            }
+            return
+        }
         val queue = if (contextQueue.any { it.id == song.id }) contextQueue else listOf(song)
         val index = queue.indexOfFirst { it.id == song.id }.coerceAtLeast(0)
         viewModelScope.launch { repository.cacheSongs(queue.take(30)) }
@@ -863,6 +1242,15 @@ class SoreviaViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun togglePlayPause() {
+        val roomState = listenTogetherCoordinator.state.value
+        if (roomState.isInRoom && roomState.activeRoom?.isActive == true) {
+            if (roomState.isHost) {
+                listenTogetherCoordinator.hostTogglePlayPause()
+            } else {
+                showToast("Hanya Host yang dapat mengontrol pemutaran room.")
+            }
+            return
+        }
         val state = playerController.playerState.value
         if (state.isPlaying && state.currentSong != null) {
             viewModelScope.launch {
@@ -873,6 +1261,15 @@ class SoreviaViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun stopPlayback() {
+        val roomState = listenTogetherCoordinator.state.value
+        if (roomState.isInRoom) {
+            if (roomState.isHost) {
+                listenTogetherCoordinator.hostCloseRoom()
+            } else {
+                listenTogetherCoordinator.leaveOrCloseRoom()
+            }
+            return
+        }
         lyricsJob?.cancel()
         playerController.stopPlayback()
         viewModelScope.launch { repository.saveLastPlayed(null, 0L) }
@@ -893,9 +1290,42 @@ class SoreviaViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun skipNext() = playerController.skipNext()
-    fun skipPrevious() = playerController.skipPrevious()
+    fun skipNext() {
+        val roomState = listenTogetherCoordinator.state.value
+        if (roomState.isInRoom && roomState.activeRoom?.isActive == true) {
+            if (roomState.isHost) {
+                listenTogetherCoordinator.hostSkipNext()
+            } else {
+                showToast("Hanya Host yang dapat mengontrol pemutaran room.")
+            }
+            return
+        }
+        playerController.skipNext()
+    }
+
+    fun skipPrevious() {
+        val roomState = listenTogetherCoordinator.state.value
+        if (roomState.isInRoom && roomState.activeRoom?.isActive == true) {
+            if (roomState.isHost) {
+                listenTogetherCoordinator.hostSkipPrevious()
+            } else {
+                showToast("Hanya Host yang dapat mengontrol pemutaran room.")
+            }
+            return
+        }
+        playerController.skipPrevious()
+    }
+
     fun seekTo(positionMs: Long) {
+        val roomState = listenTogetherCoordinator.state.value
+        if (roomState.isInRoom && roomState.activeRoom?.isActive == true) {
+            if (roomState.isHost) {
+                listenTogetherCoordinator.hostSeekTo(positionMs)
+            } else {
+                showToast("Hanya Host yang dapat mengontrol pemutaran room.")
+            }
+            return
+        }
         playerController.seekTo(positionMs)
         val song = playerController.playerState.value.currentSong ?: return
         viewModelScope.launch { repository.saveLastPlayed(song.id, positionMs) }
@@ -958,6 +1388,14 @@ class SoreviaViewModel(application: Application) : AndroidViewModel(application)
     fun toggleFavorite(songId: String) {
         val state = uiState.value
         val candidate = state.allSongs.firstOrNull { it.id == songId }
+            ?: state.weatherSection.songs.firstOrNull { it.id == songId }
+            ?: state.trendingSection.items.firstOrNull { it.id == songId }
+            ?: state.coversRemixesSection.items.firstOrNull { it.song.id == songId }?.song
+            ?: state.indonesiaHitsSection.items.firstOrNull { it.id == songId }
+            ?: state.newReleasesSection.items.firstOrNull { it.id == songId }
+            ?: state.musicVideosSection.items.firstOrNull { it.song.id == songId }?.song
+            ?: state.livePerformancesSection.items.firstOrNull { it.song.id == songId }?.song
+            ?: state.discoveryDetailModal?.songs?.firstOrNull { it.id == songId }
             ?: state.remoteSearchSongs.firstOrNull { it.id == songId }
             ?: state.artistDetailModal?.detail?.topSongs?.firstOrNull { it.id == songId }
             ?: state.albumDetailModal?.detail?.songs?.firstOrNull { it.id == songId }
@@ -983,28 +1421,82 @@ class SoreviaViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun createPlaylist(name: String, description: String) {
+    fun createPlaylist(
+        name: String,
+        description: String,
+        coverUrl: String? = null,
+        coverImageUri: Uri? = null,
+        isPublic: Boolean = false
+    ) {
         if (name.isBlank()) {
             showToast("Nama playlist tidak boleh kosong.")
             return
         }
         viewModelScope.launch {
-            repository.createPlaylist(name, description)
+            val created = repository.createPlaylist(
+                name = name,
+                description = description,
+                coverUrl = coverUrl,
+                isPublic = isPublic
+            )
+            if (coverImageUri != null) {
+                repository.savePlaylistCoverImage(created.id, coverImageUri)?.let { savedPath ->
+                    repository.updatePlaylist(
+                        playlist = created,
+                        newName = created.name,
+                        newDescription = created.description,
+                        newCoverUrl = savedPath,
+                        newIsPublic = created.isPublic
+                    )
+                }
+            }
             _localUi.update { it.copy(showCreatePlaylistDialog = false) }
             showToast("Playlist \"$name\" dibuat.")
         }
     }
 
     fun renamePlaylist(playlist: Playlist, newName: String, newDescription: String) {
+        updatePlaylist(playlist, newName, newDescription, playlist.coverUrl, null, playlist.isPublic)
+    }
+
+    fun updatePlaylist(
+        playlist: Playlist,
+        newName: String,
+        newDescription: String,
+        newCoverUrl: String? = playlist.coverUrl,
+        newCoverImageUri: Uri? = null,
+        newIsPublic: Boolean = playlist.isPublic
+    ) {
         if (newName.isBlank()) {
             showToast("Nama playlist tidak boleh kosong.")
             return
         }
         viewModelScope.launch {
-            repository.renamePlaylist(playlist, newName, newDescription)
+            val resolvedCover = if (newCoverImageUri != null) {
+                repository.savePlaylistCoverImage(playlist.id, newCoverImageUri) ?: newCoverUrl
+            } else {
+                newCoverUrl
+            }
+            repository.updatePlaylist(
+                playlist = playlist,
+                newName = newName,
+                newDescription = newDescription,
+                newCoverUrl = resolvedCover,
+                newIsPublic = newIsPublic
+            )
             _localUi.update { it.copy(editingPlaylist = null) }
-            showToast("Playlist diperbarui menjadi \"$newName\".")
+            showToast("Playlist \"$newName\" diperbarui.")
         }
+    }
+
+    fun requestDeletePlaylist(playlist: Playlist?) {
+        _localUi.update { it.copy(playlistToDeleteConfirm = playlist) }
+    }
+
+    fun confirmDeletePlaylist() {
+        val target = _localUi.value.playlistToDeleteConfirm ?: return
+        _localUi.update { it.copy(playlistToDeleteConfirm = null) }
+        deletePlaylist(target.id)
     }
 
     fun deletePlaylist(playlistId: String) {
@@ -1013,7 +1505,7 @@ class SoreviaViewModel(application: Application) : AndroidViewModel(application)
             if (_localUi.value.selectedPlaylistId == playlistId) {
                 _localUi.update { it.copy(selectedPlaylistId = null) }
             }
-            showToast("Playlist dihapus.")
+            showToast("Playlist dihapus. Lagu tetap aman di koleksimu.")
         }
     }
 
@@ -1025,10 +1517,114 @@ class SoreviaViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun openPlaylistAddSongsModal(playlist: Playlist?) {
+        addSongsSearchJob?.cancel()
+        _localUi.update {
+            it.copy(
+                playlistForAddSongs = playlist,
+                addSongsSearchQuery = "",
+                addSongsSearchResults = emptyList(),
+                isSearchingAddSongs = false
+            )
+        }
+    }
+
+    fun setAddSongsSearchQuery(query: String) {
+        _localUi.update { it.copy(addSongsSearchQuery = query) }
+        val cleaned = query.trim()
+        addSongsSearchJob?.cancel()
+        if (cleaned.length < 2 || !_isOnline.value) {
+            _localUi.update { it.copy(addSongsSearchResults = emptyList(), isSearchingAddSongs = false) }
+            return
+        }
+        addSongsSearchJob = viewModelScope.launch {
+            delay(320L)
+            _localUi.update { it.copy(isSearchingAddSongs = true) }
+            repository.searchMusic(cleaned, type = "songs")
+                .onSuccess { res ->
+                    if (_localUi.value.addSongsSearchQuery.trim() == cleaned) {
+                        _localUi.update {
+                            it.copy(addSongsSearchResults = res.songs, isSearchingAddSongs = false)
+                        }
+                    }
+                }
+                .onFailure {
+                    _localUi.update { it.copy(isSearchingAddSongs = false) }
+                }
+        }
+    }
+
+    fun addSongsToPlaylistBatch(playlistId: String, songs: List<Song>) {
+        if (songs.isEmpty()) return
+        viewModelScope.launch {
+            val added = repository.addSongsToPlaylist(playlistId, songs)
+            _localUi.update {
+                it.copy(
+                    playlistForAddSongs = null,
+                    addSongsSearchQuery = "",
+                    addSongsSearchResults = emptyList()
+                )
+            }
+            if (added > 0) {
+                showToast("$added lagu ditambahkan ke playlist.")
+            } else {
+                showToast("Lagu yang dipilih sudah ada di playlist.")
+            }
+        }
+    }
+
+    fun movePlaylistTrack(playlistId: String, fromIndex: Int, toIndex: Int) {
+        if (fromIndex == toIndex) return
+        viewModelScope.launch {
+            repository.reorderPlaylistTrack(playlistId, fromIndex, toIndex)
+        }
+    }
+
     fun removeSongFromPlaylist(playlistId: String, songId: String) {
         viewModelScope.launch {
             repository.removeSongFromPlaylist(playlistId, songId)
             showToast("Lagu dihapus dari playlist.")
+        }
+    }
+
+    fun downloadSongOffline(song: Song) {
+        if (song.sourceType == MusicSourceType.LOCAL) {
+            showToast("Lagu lokal perangkat sudah tersimpan offline.")
+            return
+        }
+        val activeStatus = uiState.value.downloadProgressMap[song.id]?.status
+        if (activeStatus == com.example.data.model.DownloadStatus.DOWNLOADING) {
+            showToast("\"${song.title}\" sedang diunduh...")
+            return
+        }
+        if (uiState.value.downloadedTracks.any { it.song.id == song.id }) {
+            showToast("\"${song.title}\" sudah tersedia di Unduhan.")
+            return
+        }
+        if (!_isOnline.value) {
+            showToast("Perlu koneksi internet untuk mengunduh lagu.")
+            return
+        }
+        showToast("Mengunduh \"${song.title}\"...")
+        viewModelScope.launch {
+            repository.downloadSongOffline(song)
+                .onSuccess {
+                    showToast("\"${song.title}\" berhasil diunduh untuk mode offline.")
+                }
+                .onFailure { err ->
+                    showToast(err.message ?: "Gagal mengunduh \"${song.title}\".")
+                }
+        }
+    }
+
+    fun deleteDownloadedSong(songId: String) {
+        viewModelScope.launch {
+            val activeSongId = playerController.playerState.value.currentSong?.id
+            if (activeSongId == songId && !_isOnline.value && playerController.playerState.value.isPlaying) {
+                playerController.pausePlayback()
+            }
+            repository.deleteDownloadedSong(songId)
+            showToast("Lagu dihapus dari Unduhan.")
         }
     }
 
@@ -1037,10 +1633,79 @@ class SoreviaViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             val imported = repository.importLocalAudioFiles(uris)
             if (imported.isNotEmpty()) {
-                showToast("${imported.size} berkas musik lokal berhasil ditambahkan.")
+                showToast("${imported.size} berkas audio perangkat berhasil ditambahkan.")
             } else {
                 showToast("Tidak ada berkas audio valid yang dapat dibaca.")
             }
+        }
+    }
+
+    fun importDeviceAudioFolder(treeUri: Uri?) {
+        if (treeUri == null) return
+        viewModelScope.launch {
+            val imported = repository.importDeviceAudioFolder(treeUri)
+            if (imported.isNotEmpty()) {
+                showToast("${imported.size} lagu ditemukan dari folder perangkat.")
+            } else {
+                showToast("Tidak ditemukan file audio di folder tersebut.")
+            }
+        }
+    }
+
+    fun scanDeviceMediaStoreAudio() {
+        viewModelScope.launch {
+            val scanned = repository.scanDeviceMediaStoreAudio()
+            if (scanned.isNotEmpty()) {
+                showToast("${scanned.size} musik perangkat ditemukan.")
+            } else {
+                showToast("Pilih file atau folder audio dari perangkat untuk menambahkannya.")
+            }
+        }
+    }
+
+    fun importUploadedAudioUris(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            val result = repository.importUploadedAudioFiles(uris)
+            when {
+                result.imported.isNotEmpty() && result.rejectedCount > 0 ->
+                    showToast("${result.imported.size} lagu diunggah, ${result.rejectedCount} berkas tidak valid.")
+                result.imported.isNotEmpty() ->
+                    showToast("${result.imported.size} lagu berhasil ditambahkan ke Diunggah.")
+                else ->
+                    showToast(result.errorMessages.firstOrNull() ?: "Format file tidak didukung atau rusak.")
+            }
+        }
+    }
+
+    fun setEditingUploadedTrack(entry: UploadedTrackEntry?) {
+        _localUi.update { it.copy(editingUploadedTrack = entry) }
+    }
+
+    fun updateUploadedTrackMetadata(
+        songId: String,
+        title: String,
+        artistName: String,
+        albumTitle: String
+    ) {
+        if (title.isBlank()) {
+            showToast("Judul lagu tidak boleh kosong.")
+            return
+        }
+        viewModelScope.launch {
+            repository.updateUploadedTrackMetadata(songId, title, artistName, albumTitle)
+            _localUi.update { it.copy(editingUploadedTrack = null) }
+            showToast("Metadata lagu diperbarui.")
+        }
+    }
+
+    fun deleteUploadedTrack(songId: String) {
+        viewModelScope.launch {
+            if (playerController.playerState.value.currentSong?.id == songId) {
+                playerController.stopPlayback()
+            }
+            repository.deleteUploadedTrack(songId)
+            showToast("Lagu dihapus dari koleksi Diunggah.")
         }
     }
 
@@ -1097,6 +1762,8 @@ class SoreviaViewModel(application: Application) : AndroidViewModel(application)
                             showAuthGate = false
                         )
                     }
+                    homeCoordinator.syncDailyStreak(result.session)
+                    homeCoordinator.initializeHomeDiscovery(forceRefresh = false)
                     showToast("Selamat datang kembali, ${result.session.fullName}.")
                 }
                 is AuthResult.PendingEmailVerification -> {
@@ -1136,6 +1803,8 @@ class SoreviaViewModel(application: Application) : AndroidViewModel(application)
                             showAuthGate = false
                         )
                     }
+                    homeCoordinator.syncDailyStreak(result.session)
+                    homeCoordinator.initializeHomeDiscovery(forceRefresh = false)
                     showToast("Akun berhasil dibuat. Selamat datang di SOREVIA!")
                 }
                 is AuthResult.PendingEmailVerification -> {
@@ -1182,6 +1851,8 @@ class SoreviaViewModel(application: Application) : AndroidViewModel(application)
                                 showAuthGate = false
                             )
                         }
+                        homeCoordinator.syncDailyStreak(result.session)
+                        homeCoordinator.initializeHomeDiscovery(forceRefresh = false)
                         showToast("Masuk dengan Google berhasil.")
                     }
                     is AuthResult.PendingEmailVerification -> {
@@ -1202,15 +1873,28 @@ class SoreviaViewModel(application: Application) : AndroidViewModel(application)
     fun enterLocalMode() {
         viewModelScope.launch {
             repository.enterLocalMode()
+            val session = repository.sessionFlow.first()
             _localUi.update { it.copy(showAuthGate = false, authUiState = AuthUiState()) }
+            homeCoordinator.syncDailyStreak(session)
+            homeCoordinator.initializeHomeDiscovery(forceRefresh = false)
             showToast("Mode Lokal aktif. Katalog API & audio perangkat siap diputar.")
         }
     }
 
     fun signOut() {
         viewModelScope.launch {
+            if (listenTogetherCoordinator.state.value.isInRoom) {
+                listenTogetherCoordinator.leaveOrCloseRoom()
+            }
             repository.signOut()
-            _localUi.update { it.copy(currentTab = AppTab.HOME, showAuthGate = true) }
+            _localUi.update {
+                it.copy(
+                    currentTab = AppTab.HOME,
+                    selectedPlaylistId = null,
+                    activeCollectionDetail = null,
+                    showAuthGate = true
+                )
+            }
             showToast("Anda telah keluar dari akun.")
         }
     }
@@ -1244,13 +1928,19 @@ class SoreviaViewModel(application: Application) : AndroidViewModel(application)
         _localUi.update { it.copy(toastMessage = message) }
     }
 
-    private fun computeTimeGreeting(): String {
-        val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-        return when (hour) {
-            in 4..10 -> "Selamat pagi"
-            in 11..14 -> "Selamat siang"
-            in 15..18 -> "Selamat sore"
-            else -> "Selamat malam"
+    private fun startWibClockTicker() {
+        wibTickerJob?.cancel()
+        wibTickerJob = viewModelScope.launch {
+            while (isActive) {
+                val now = System.currentTimeMillis()
+                _wibNowMs.value = now
+                val session = repository.sessionFlow.first()
+                homeCoordinator.onWibClockTick(session, now)
+                // Align cleanly to the next minute boundary so WIB clock & period shifts stay accurate
+                val msIntoMinute = now % 60_000L
+                val waitMs = (60_000L - msIntoMinute).coerceIn(5_000L, 60_000L)
+                delay(waitMs)
+            }
         }
     }
 
@@ -1267,8 +1957,13 @@ class SoreviaViewModel(application: Application) : AndroidViewModel(application)
             override fun onAvailable(network: Network) {
                 val wasOffline = !_isOnline.value
                 _isOnline.value = true
-                if (wasOffline && uiState.value.allSongs.none { !it.isLocal }) {
-                    refreshCatalog(silent = true)
+                if (wasOffline) {
+                    listenTogetherCoordinator.onConnectivityRestored()
+                    if (uiState.value.allSongs.none { !it.isLocal }) {
+                        refreshCatalog(silent = true)
+                    } else {
+                        homeCoordinator.initializeHomeDiscovery(forceRefresh = true)
+                    }
                 }
                 val activeSong = playerController.playerState.value.currentSong
                 if (wasOffline && activeSong != null && _localUi.value.lyricsState.isOfflineError) {
@@ -1287,15 +1982,34 @@ class SoreviaViewModel(application: Application) : AndroidViewModel(application)
     override fun onCleared() {
         val cm = getApplication<Application>().getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
         networkCallback?.let { runCatching { cm?.unregisterNetworkCallback(it) } }
+        wibTickerJob?.cancel()
         suggestJob?.cancel()
         searchJob?.cancel()
+        addSongsSearchJob?.cancel()
         lyricsJob?.cancel()
         artistDetailJob?.cancel()
         albumDetailJob?.cancel()
+        listenTogetherCoordinator.release()
+        homeCoordinator.release()
         playerController.release()
         super.onCleared()
     }
 }
+
+private data class UiControlBundle(
+    val local: LocalUiControls,
+    val phase6: Phase6UiSlice,
+    val wibNowMs: Long,
+    val phase9: ListenTogetherUiState
+)
+
+private data class Phase8CollectionsBundle(
+    val downloads: List<DownloadedTrackInfo>,
+    val progressMap: Map<String, DownloadProgressState>,
+    val deviceLocalSongs: List<Song>,
+    val uploadedTracks: List<UploadedTrackEntry>,
+    val top50Tracks: List<TopTrackEntry>
+)
 
 private data class UserLibraryPrefs(
     val searchHistory: List<String>,
@@ -1331,6 +2045,15 @@ private data class LocalUiControls(
     val favoritesSort: SortOption = SortOption.RECENT,
     val selectedPlaylistId: String? = null,
     val editingPlaylist: Playlist? = null,
+    val playlistToDeleteConfirm: Playlist? = null,
+    val playlistForAddSongs: Playlist? = null,
+    val addSongsSearchQuery: String = "",
+    val addSongsSearchResults: List<Song> = emptyList(),
+    val isSearchingAddSongs: Boolean = false,
+    val playlistDetailSort: PlaylistSortOption = PlaylistSortOption.CUSTOM,
+    val activeCollectionDetail: CollectionType? = null,
+    val collectionSort: SortOption = SortOption.RECENT,
+    val editingUploadedTrack: UploadedTrackEntry? = null,
     val songForPlaylistPicker: Song? = null,
     val showCreatePlaylistDialog: Boolean = false,
     val showEditProfileDialog: Boolean = false,

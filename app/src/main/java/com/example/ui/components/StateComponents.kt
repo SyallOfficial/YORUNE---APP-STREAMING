@@ -30,6 +30,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.ui.theme.SoreviaAccent
@@ -90,6 +91,65 @@ fun EmptyState(
                     contentColor = SoreviaBlack
                 ),
                 shape = RoundedCornerShape(14.dp)
+            ) {
+                Text(actionLabel)
+            }
+        }
+    }
+}
+
+@Composable
+fun SoreviaBrandEmptyState(
+    title: String,
+    message: String,
+    actionLabel: String? = null,
+    onActionClick: (() -> Unit)? = null,
+    actionTestTag: String? = null,
+    highContrast: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .liquidGlass(cornerRadius = 24.dp, highContrast = highContrast)
+            .padding(horizontal = 24.dp, vertical = 28.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(68.dp)
+                .liquidGlass(cornerRadius = 22.dp, strong = true, highContrast = highContrast),
+            contentAlignment = Alignment.Center
+        ) {
+            SoreviaLogoMark(size = 38.dp)
+        }
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium,
+            color = SoreviaTextPrimary,
+            textAlign = TextAlign.Center
+        )
+        Text(
+            text = message,
+            style = MaterialTheme.typography.bodySmall,
+            color = SoreviaTextSecondary,
+            textAlign = TextAlign.Center
+        )
+        if (actionLabel != null && onActionClick != null) {
+            Spacer(modifier = Modifier.height(2.dp))
+            Button(
+                onClick = onActionClick,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = SoreviaAccent,
+                    contentColor = SoreviaBlack
+                ),
+                shape = RoundedCornerShape(14.dp),
+                modifier = if (actionTestTag != null) {
+                    Modifier.testTag(actionTestTag)
+                } else {
+                    Modifier
+                }
             ) {
                 Text(actionLabel)
             }

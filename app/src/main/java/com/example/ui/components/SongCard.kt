@@ -17,10 +17,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -38,6 +42,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.model.DownloadProgressState
+import com.example.data.model.DownloadStatus
+import com.example.data.model.MusicSourceType
 import com.example.data.model.Song
 import com.example.data.model.formatDuration
 import com.example.ui.theme.SoreviaAccent
@@ -62,11 +69,16 @@ fun SongCard(
     onPlayNextClick: () -> Unit = {},
     highContrast: Boolean = false,
     compact: Boolean = false,
+    isDownloaded: Boolean = false,
+    downloadProgress: DownloadProgressState? = null,
+    onDownloadClick: (() -> Unit)? = null,
+    onDeleteDownloadClick: (() -> Unit)? = null,
     extraActionLabel: String? = null,
     onExtraActionClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
+    val isDownloading = downloadProgress?.status == DownloadStatus.DOWNLOADING
 
     Row(
         modifier = modifier
@@ -114,14 +126,64 @@ fun SongCard(
                         .background(SoreviaAccentTint)
                         .padding(horizontal = 5.dp, vertical = 1.dp)
                 )
+                if (isDownloaded) {
+                    Text(
+                        text = "OFFLINE",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SoreviaBlack,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(SoreviaAccent)
+                            .padding(horizontal = 5.dp, vertical = 1.dp)
+                    )
+                }
+                val subText = if (isDownloading && downloadProgress != null) {
+                    val pct = (downloadProgress.progress * 100f).toInt().coerceIn(0, 100)
+                    "Mengunduh $pct% • ${song.artistName}"
+                } else {
+                    "${song.artistName} • ${formatDuration(song.durationMs)}"
+                }
                 Text(
-                    text = "${song.artistName} • ${formatDuration(song.durationMs)}",
+                    text = subText,
                     style = MaterialTheme.typography.bodySmall,
                     color = SoreviaTextSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
+        }
+
+        if (isDownloading && downloadProgress != null) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .padding(6.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                if (downloadProgress.progress > 0f) {
+                    CircularProgressIndicator(
+                        progress = { downloadProgress.progress.coerceIn(0.05f, 1f) },
+                        color = SoreviaAccent,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(18.dp)
+                    )
+                } else {
+                    CircularProgressIndicator(
+                        color = SoreviaAccent,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        } else if (isDownloaded) {
+            Icon(
+                imageVector = Icons.Rounded.CheckCircle,
+                contentDescription = "Tersimpan offline",
+                tint = SoreviaAccent,
+                modifier = Modifier
+                    .padding(end = 2.dp)
+                    .size(16.dp)
+            )
         }
 
         IconButton(
@@ -189,6 +251,33 @@ fun SongCard(
                         onAddToQueueClick()
                     }
                 )
+                if (song.sourceType == MusicSourceType.STREAMING) {
+                    if (isDownloaded && onDeleteDownloadClick != null) {
+                        DropdownMenuItem(
+                            text = { Text("Hapus Unduhan", color = SoreviaTextPrimary) },
+                            leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null, tint = SoreviaTextSecondary) },
+                            onClick = {
+                                menuExpanded = false
+                                onDeleteDownloadClick()
+                            }
+                        )
+                    } else if (onDownloadClick != null) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    if (isDownloading) "Sedang Mengunduh..." else "Unduh Offline",
+                                    color = SoreviaTextPrimary
+                                )
+                            },
+                            leadingIcon = { Icon(Icons.Rounded.Download, null, tint = SoreviaAccent) },
+                            enabled = !isDownloading,
+                            onClick = {
+                                menuExpanded = false
+                                onDownloadClick()
+                            }
+                        )
+                    }
+                }
                 if (extraActionLabel != null && onExtraActionClick != null) {
                     DropdownMenuItem(
                         text = { Text(extraActionLabel, color = SoreviaTextPrimary) },

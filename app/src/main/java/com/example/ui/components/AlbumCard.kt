@@ -42,7 +42,7 @@ fun AlbumCard(
 ) {
     Column(
         modifier = modifier
-            .width(164.dp)
+            .width(162.dp)
             .liquidGlass(cornerRadius = 20.dp, highContrast = highContrast)
             .glassClickable(onClick = onPlayClick)
             .padding(10.dp)
@@ -51,7 +51,7 @@ fun AlbumCard(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(118.dp)
+                .height(136.dp)
                 .liquidGlass(cornerRadius = 14.dp, strong = true, highContrast = highContrast),
             contentAlignment = Alignment.Center
         ) {
@@ -96,7 +96,7 @@ fun AlbumCard(
             IconButton(
                 onClick = onToggleSave,
                 modifier = Modifier
-                    .size(40.dp)
+                    .size(44.dp)
                     .testTag("save_album_${album.id}")
             ) {
                 Icon(

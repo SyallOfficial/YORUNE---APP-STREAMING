@@ -1,6 +1,10 @@
 package com.example.ui.components
 
-import androidx.activity.compose.BackHandler
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -8,44 +12,49 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
+import androidx.compose.material.icons.rounded.AddPhotoAlternate
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
-import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
@@ -53,8 +62,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import com.example.data.model.Playlist
 import com.example.data.model.Song
-import com.example.ui.theme.LiquidGlassAmbientBackdrop
+import com.example.data.model.UploadedTrackEntry
+import com.example.data.model.formatDuration
 import com.example.ui.theme.SoreviaAccent
+import com.example.ui.theme.SoreviaAccentTint
 import com.example.ui.theme.SoreviaBlack
 import com.example.ui.theme.SoreviaGlassBorder
 import com.example.ui.theme.SoreviaSurfaceCard
@@ -71,6 +82,7 @@ fun GlassModal(
     highContrast: Boolean = false,
     confirmLabel: String,
     confirmEnabled: Boolean = true,
+    confirmTestTag: String? = null,
     onConfirm: () -> Unit,
     secondaryActionLabel: String? = null,
     onSecondaryAction: (() -> Unit)? = null,
@@ -112,7 +124,12 @@ fun GlassModal(
                         containerColor = SoreviaAccent,
                         contentColor = SoreviaBlack
                     ),
-                    shape = RoundedCornerShape(12.dp)
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = if (confirmTestTag != null) {
+                        Modifier.testTag(confirmTestTag)
+                    } else {
+                        Modifier
+                    }
                 ) {
                     Text(confirmLabel)
                 }
@@ -125,10 +142,19 @@ fun GlassModal(
 fun CreatePlaylistModal(
     highContrast: Boolean,
     onDismiss: () -> Unit,
-    onCreate: (String, String) -> Unit
+    onCreate: (name: String, description: String, coverUrl: String?, coverImageUri: Uri?, isPublic: Boolean) -> Unit
 ) {
     var name by remember { mutableStateOf("") }
     var description by remember { mutableStateOf("") }
+    var coverUrl by remember { mutableStateOf("") }
+    var pickedCoverUri by remember { mutableStateOf<Uri?>(null) }
+    var isPublic by remember { mutableStateOf(false) }
+
+    val photoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) pickedCoverUri = uri
+    }
 
     GlassModal(
         title = "Buat Playlist Baru",
@@ -136,7 +162,16 @@ fun CreatePlaylistModal(
         highContrast = highContrast,
         confirmLabel = "Buat",
         confirmEnabled = name.isNotBlank(),
-        onConfirm = { onCreate(name, description) }
+        confirmTestTag = "create_playlist_confirm_button",
+        onConfirm = {
+            onCreate(
+                name.trim(),
+                description.trim(),
+                coverUrl.trim().takeIf { it.isNotBlank() },
+                pickedCoverUri,
+                isPublic
+            )
+        }
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             OutlinedTextField(
@@ -159,6 +194,26 @@ fun CreatePlaylistModal(
                     .fillMaxWidth()
                     .testTag("playlist_desc_input")
             )
+            PlaylistCoverPickerRow(
+                previewModel = pickedCoverUri?.toString() ?: coverUrl.takeIf { it.isNotBlank() },
+                coverUrl = coverUrl,
+                onCoverUrlChange = { coverUrl = it },
+                onPickCover = {
+                    photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                },
+                onClearCover = {
+                    pickedCoverUri = null
+                    coverUrl = ""
+                },
+                urlInputTag = "playlist_cover_input",
+                highContrast = highContrast
+            )
+            PlaylistVisibilityRow(
+                isPublic = isPublic,
+                onToggle = { isPublic = it },
+                switchTestTag = "playlist_visibility_switch",
+                highContrast = highContrast
+            )
         }
     }
 }
@@ -168,10 +223,19 @@ fun EditPlaylistModal(
     playlist: Playlist,
     highContrast: Boolean,
     onDismiss: () -> Unit,
-    onSave: (String, String) -> Unit
+    onSave: (name: String, description: String, coverUrl: String?, coverImageUri: Uri?, isPublic: Boolean) -> Unit
 ) {
     var name by remember(playlist.id) { mutableStateOf(playlist.name) }
     var description by remember(playlist.id) { mutableStateOf(playlist.description) }
+    var coverUrl by remember(playlist.id) { mutableStateOf(playlist.coverUrl.orEmpty()) }
+    var pickedCoverUri by remember(playlist.id) { mutableStateOf<Uri?>(null) }
+    var isPublic by remember(playlist.id) { mutableStateOf(playlist.isPublic) }
+
+    val photoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) pickedCoverUri = uri
+    }
 
     GlassModal(
         title = "Edit Playlist",
@@ -179,7 +243,16 @@ fun EditPlaylistModal(
         highContrast = highContrast,
         confirmLabel = "Simpan",
         confirmEnabled = name.isNotBlank(),
-        onConfirm = { onSave(name, description) }
+        confirmTestTag = "edit_playlist_confirm_button",
+        onConfirm = {
+            onSave(
+                name.trim(),
+                description.trim(),
+                coverUrl.trim().takeIf { it.isNotBlank() },
+                pickedCoverUri,
+                isPublic
+            )
+        }
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             OutlinedTextField(
@@ -195,14 +268,416 @@ fun EditPlaylistModal(
             OutlinedTextField(
                 value = description,
                 onValueChange = { description = it },
-                label = { Text("Deskripsi") },
+                label = { Text("Deskripsi (opsional)") },
                 maxLines = 2,
                 colors = glassFieldColors(),
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("edit_playlist_desc_input")
             )
+            PlaylistCoverPickerRow(
+                previewModel = pickedCoverUri?.toString() ?: coverUrl.takeIf { it.isNotBlank() },
+                coverUrl = coverUrl,
+                onCoverUrlChange = { coverUrl = it },
+                onPickCover = {
+                    photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                },
+                onClearCover = {
+                    pickedCoverUri = null
+                    coverUrl = ""
+                },
+                urlInputTag = "edit_playlist_cover_input",
+                highContrast = highContrast
+            )
+            PlaylistVisibilityRow(
+                isPublic = isPublic,
+                onToggle = { isPublic = it },
+                switchTestTag = "edit_playlist_visibility_switch",
+                highContrast = highContrast
+            )
         }
+    }
+}
+
+@Composable
+fun DeletePlaylistConfirmModal(
+    playlist: Playlist,
+    highContrast: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit
+) {
+    GlassModal(
+        title = "Hapus Playlist?",
+        onDismiss = onDismiss,
+        highContrast = highContrast,
+        confirmLabel = "Hapus Playlist",
+        confirmTestTag = "confirm_delete_playlist_button",
+        onConfirm = onConfirm
+    ) {
+        Text(
+            text = "Playlist \"${playlist.name}\" akan dihapus. Lagu di favorit, unduhan, dan koleksimu tetap aman dan tidak ikut terhapus.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = SoreviaTextSecondary
+        )
+    }
+}
+
+@Composable
+fun PlaylistAddSongsModal(
+    playlist: Playlist,
+    catalogSongs: List<Song>,
+    searchQuery: String,
+    searchResults: List<Song>,
+    isSearching: Boolean,
+    highContrast: Boolean,
+    onSearchQueryChange: (String) -> Unit,
+    onDismiss: () -> Unit,
+    onAddSongs: (List<Song>) -> Unit
+) {
+    val selectedSongs = remember(playlist.id) { mutableStateListOf<Song>() }
+    val selectedIds = selectedSongs.map { it.id }.toSet()
+    val existingIds = remember(playlist.songIds) { playlist.songIds.toSet() }
+
+    val candidateSongs = remember(catalogSongs, searchQuery, searchResults) {
+        val cleaned = searchQuery.trim().lowercase()
+        val localMatches = if (cleaned.isBlank()) {
+            catalogSongs
+        } else {
+            catalogSongs.filter {
+                it.title.lowercase().contains(cleaned) ||
+                    it.artistName.lowercase().contains(cleaned) ||
+                    it.albumTitle.lowercase().contains(cleaned)
+            }
+        }
+        (searchResults + localMatches).distinctBy { it.id }.take(60)
+    }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 580.dp)
+                .liquidGlass(cornerRadius = 24.dp, strong = true, highContrast = highContrast)
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                text = "Tambah Lagu ke ${playlist.name}",
+                style = MaterialTheme.typography.titleMedium,
+                color = SoreviaTextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = onSearchQueryChange,
+                placeholder = { Text("Cari lagu lokal atau online...", color = SoreviaTextMuted) },
+                leadingIcon = { Icon(Icons.Rounded.Search, null, tint = SoreviaTextSecondary) },
+                trailingIcon = {
+                    if (isSearching) {
+                        CircularProgressIndicator(
+                            color = SoreviaAccent,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    } else if (searchQuery.isNotEmpty()) {
+                        IconButton(onClick = { onSearchQueryChange("") }) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Bersihkan pencarian", tint = SoreviaTextSecondary)
+                        }
+                    }
+                },
+                singleLine = true,
+                colors = glassFieldColors(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("playlist_add_songs_search_input")
+            )
+
+            if (candidateSongs.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .padding(vertical = 20.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (isSearching) "Mencari lagu..." else "Belum ada lagu yang cocok.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SoreviaTextSecondary
+                    )
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(candidateSongs, key = { "pick_${it.id}" }) { song ->
+                        val alreadyInPlaylist = existingIds.contains(song.id)
+                        val isChecked = alreadyInPlaylist || selectedIds.contains(song.id)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .liquidGlass(cornerRadius = 14.dp, strong = selectedIds.contains(song.id), highContrast = highContrast)
+                                .glassClickable(enabled = !alreadyInPlaylist) {
+                                    if (selectedIds.contains(song.id)) {
+                                        selectedSongs.removeAll { it.id == song.id }
+                                    } else {
+                                        selectedSongs.add(song)
+                                    }
+                                }
+                                .padding(horizontal = 10.dp, vertical = 8.dp)
+                                .testTag("add_song_option_${song.id}"),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            SongArtwork(
+                                coverUrl = song.coverUrl,
+                                title = song.title,
+                                accentHex = song.accentHex,
+                                modifier = Modifier.size(40.dp),
+                                cornerRadius = 10.dp
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = song.title,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = SoreviaTextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${song.artistName} • ${formatDuration(song.durationMs)}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = SoreviaTextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (alreadyInPlaylist) {
+                                Text(
+                                    text = "Sudah ada",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = SoreviaTextMuted,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(SoreviaAccentTint)
+                                        .padding(horizontal = 6.dp, vertical = 3.dp)
+                                )
+                            } else {
+                                Checkbox(
+                                    checked = isChecked,
+                                    onCheckedChange = { checked ->
+                                        if (checked) {
+                                            if (!selectedIds.contains(song.id)) selectedSongs.add(song)
+                                        } else {
+                                            selectedSongs.removeAll { it.id == song.id }
+                                        }
+                                    },
+                                    colors = CheckboxDefaults.colors(
+                                        checkedColor = SoreviaAccent,
+                                        checkmarkColor = SoreviaBlack,
+                                        uncheckedColor = SoreviaTextSecondary
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(onClick = onDismiss) {
+                    Text("Batal", color = SoreviaTextSecondary)
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Button(
+                    onClick = { onAddSongs(selectedSongs.toList()) },
+                    enabled = selectedSongs.isNotEmpty(),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = SoreviaAccent,
+                        contentColor = SoreviaBlack
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.testTag("confirm_add_songs_button")
+                ) {
+                    Icon(Icons.Rounded.Check, null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Tambahkan (${selectedSongs.size})")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun EditUploadedTrackModal(
+    entry: UploadedTrackEntry,
+    highContrast: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (title: String, artistName: String, albumTitle: String) -> Unit
+) {
+    var title by remember(entry.song.id) { mutableStateOf(entry.song.title) }
+    var artist by remember(entry.song.id) { mutableStateOf(entry.song.artistName) }
+    var album by remember(entry.song.id) { mutableStateOf(entry.song.albumTitle) }
+
+    GlassModal(
+        title = "Edit Metadata Lagu",
+        onDismiss = onDismiss,
+        highContrast = highContrast,
+        confirmLabel = "Simpan",
+        confirmEnabled = title.isNotBlank(),
+        confirmTestTag = "upload_edit_save_button",
+        onConfirm = {
+            onSave(
+                title.trim(),
+                artist.trim().ifBlank { "Artis Tidak Diketahui" },
+                album.trim().ifBlank { "Diunggah ke Sorevia" }
+            )
+        }
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            OutlinedTextField(
+                value = title,
+                onValueChange = { title = it },
+                label = { Text("Judul lagu") },
+                singleLine = true,
+                colors = glassFieldColors(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("upload_edit_title_input")
+            )
+            OutlinedTextField(
+                value = artist,
+                onValueChange = { artist = it },
+                label = { Text("Artis") },
+                singleLine = true,
+                colors = glassFieldColors(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("upload_edit_artist_input")
+            )
+            OutlinedTextField(
+                value = album,
+                onValueChange = { album = it },
+                label = { Text("Album") },
+                singleLine = true,
+                colors = glassFieldColors(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("upload_edit_album_input")
+            )
+        }
+    }
+}
+
+@Composable
+private fun PlaylistCoverPickerRow(
+    previewModel: String?,
+    coverUrl: String,
+    onCoverUrlChange: (String) -> Unit,
+    onPickCover: () -> Unit,
+    onClearCover: () -> Unit,
+    urlInputTag: String,
+    highContrast: Boolean
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            if (!previewModel.isNullOrBlank()) {
+                SongArtwork(
+                    coverUrl = previewModel,
+                    title = "Cover playlist",
+                    modifier = Modifier.size(52.dp),
+                    cornerRadius = 12.dp
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(52.dp)
+                        .liquidGlass(cornerRadius = 12.dp, strong = true, highContrast = highContrast),
+                    contentAlignment = Alignment.Center
+                ) {
+                    SoreviaLogoMark(size = 24.dp)
+                }
+            }
+            OutlinedButton(
+                onClick = onPickCover,
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, SoreviaGlassBorder),
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(Icons.Rounded.AddPhotoAlternate, null, tint = SoreviaTextPrimary, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Pilih Cover", color = SoreviaTextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            if (!previewModel.isNullOrBlank()) {
+                IconButton(onClick = onClearCover, modifier = Modifier.size(40.dp)) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Hapus cover", tint = SoreviaTextSecondary)
+                }
+            }
+        }
+        OutlinedTextField(
+            value = coverUrl,
+            onValueChange = onCoverUrlChange,
+            label = { Text("URL cover (opsional)") },
+            singleLine = true,
+            colors = glassFieldColors(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag(urlInputTag)
+        )
+    }
+}
+
+@Composable
+private fun PlaylistVisibilityRow(
+    isPublic: Boolean,
+    onToggle: (Boolean) -> Unit,
+    switchTestTag: String,
+    highContrast: Boolean
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .liquidGlass(cornerRadius = 14.dp, highContrast = highContrast)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = if (isPublic) "Visibilitas: Publik" else "Visibilitas: Pribadi",
+                style = MaterialTheme.typography.titleSmall,
+                color = SoreviaTextPrimary
+            )
+            Text(
+                text = if (isPublic) "Playlist ditandai publik di profilmu" else "Hanya tersimpan untukmu",
+                style = MaterialTheme.typography.bodySmall,
+                color = SoreviaTextSecondary
+            )
+        }
+        Switch(
+            checked = isPublic,
+            onCheckedChange = onToggle,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = SoreviaBlack,
+                checkedTrackColor = SoreviaAccent,
+                uncheckedThumbColor = SoreviaTextPrimary,
+                uncheckedTrackColor = SoreviaAccentTint
+            ),
+            modifier = Modifier.testTag(switchTestTag)
+        )
     }
 }
 
@@ -269,24 +744,29 @@ fun AddToPlaylistModal(
                     color = SoreviaTextSecondary
                 )
             } else {
-                editablePlaylists.forEach { pl ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .liquidGlass(cornerRadius = 14.dp, highContrast = highContrast)
-                            .glassClickable { onSelectPlaylist(pl) }
-                            .padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, null, tint = SoreviaAccent)
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(pl.name, style = MaterialTheme.typography.titleSmall, color = SoreviaTextPrimary)
-                            Text(
-                                "${pl.songIds.size} lagu",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = SoreviaTextSecondary
-                            )
+                LazyColumn(
+                    modifier = Modifier.heightIn(max = 280.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(editablePlaylists, key = { it.id }) { pl ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .liquidGlass(cornerRadius = 14.dp, highContrast = highContrast)
+                                .glassClickable { onSelectPlaylist(pl) }
+                                .padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, null, tint = SoreviaAccent)
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(pl.name, style = MaterialTheme.typography.titleSmall, color = SoreviaTextPrimary)
+                                Text(
+                                    "${pl.songIds.size} lagu",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = SoreviaTextSecondary
+                                )
+                            }
                         }
                     }
                 }
@@ -559,170 +1039,6 @@ fun QueueBottomSheet(
                                 }
                             }
                         }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun PlaylistDetailScreen(
-    playlist: Playlist,
-    songs: List<Song>,
-    currentSongId: String?,
-    isPlaying: Boolean,
-    highContrast: Boolean,
-    onBack: () -> Unit,
-    onPlayAll: () -> Unit,
-    onPlaySong: (Int) -> Unit,
-    onToggleFavorite: (String) -> Unit,
-    onAddToPlaylist: (Song) -> Unit,
-    onAddToQueue: (Song) -> Unit,
-    onPlayNext: (Song) -> Unit = {},
-    onRemoveFromPlaylist: (String) -> Unit,
-    onEditPlaylist: () -> Unit,
-    onDeletePlaylist: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    BackHandler(onBack = onBack)
-
-    Box(modifier = modifier.fillMaxSize()) {
-        LiquidGlassAmbientBackdrop()
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding()
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(
-                    onClick = onBack,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .liquidGlass(cornerRadius = 24.dp, highContrast = highContrast)
-                        .testTag("playlist_detail_back")
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = "Kembali",
-                        tint = SoreviaTextPrimary
-                    )
-                }
-                Spacer(modifier = Modifier.width(12.dp))
-                Text(
-                    text = playlist.name,
-                    style = MaterialTheme.typography.titleLarge,
-                    color = SoreviaTextPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                if (!playlist.isEditorial) {
-                    IconButton(
-                        onClick = onEditPlaylist,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("playlist_detail_edit")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Edit,
-                            contentDescription = "Ubah nama playlist",
-                            tint = SoreviaTextPrimary
-                        )
-                    }
-                    IconButton(
-                        onClick = onDeletePlaylist,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("delete_playlist_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.DeleteOutline,
-                            contentDescription = "Hapus playlist",
-                            tint = SoreviaTextSecondary
-                        )
-                    }
-                }
-            }
-
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp)
-                    .liquidGlass(cornerRadius = 20.dp, strong = true, highContrast = highContrast)
-                    .padding(16.dp)
-            ) {
-                Text(
-                    text = if (playlist.isEditorial) "PLAYLIST PUBLIK SOREVIA" else "PLAYLIST PRIBADI",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = SoreviaTextSecondary
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                if (playlist.description.isNotBlank()) {
-                    Text(
-                        text = playlist.description,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = SoreviaTextSecondary
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-                }
-                Button(
-                    onClick = onPlayAll,
-                    enabled = songs.isNotEmpty(),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = SoreviaAccent,
-                        contentColor = SoreviaBlack
-                    ),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.testTag("playlist_play_all_button")
-                ) {
-                    Icon(Icons.Rounded.PlayArrow, null)
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Putar Semua (${songs.size})")
-                }
-            }
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            if (songs.isEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(24.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    EmptyState(
-                        title = "Playlist masih kosong",
-                        message = "Tambahkan lagu melalui menu titik tiga pada lagu mana pun."
-                    )
-                }
-            } else {
-                LazyColumn(
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 156.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    items(songs, key = { it.id }) { song ->
-                        val idx = songs.indexOf(song)
-                        SongCard(
-                            song = song,
-                            isCurrentSong = song.id == currentSongId,
-                            isPlaying = isPlaying,
-                            highContrast = highContrast,
-                            onPlayClick = { onPlaySong(idx) },
-                            onFavoriteClick = { onToggleFavorite(song.id) },
-                            onAddToPlaylistClick = { onAddToPlaylist(song) },
-                            onAddToQueueClick = { onAddToQueue(song) },
-                            onPlayNextClick = { onPlayNext(song) },
-                            extraActionLabel = if (!playlist.isEditorial) "Hapus dari Playlist" else null,
-                            onExtraActionClick = if (!playlist.isEditorial) {
-                                { onRemoveFromPlaylist(song.id) }
-                            } else null
-                        )
                     }
                 }
             }

@@ -14,7 +14,10 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
 import java.util.concurrent.TimeUnit
+import com.example.data.domain.SearchHistorySanitizer
 
 class SupabaseDatabaseService(
     private val client: OkHttpClient = OkHttpClient.Builder()
@@ -150,6 +153,10 @@ class SupabaseDatabaseService(
             put("user_id", userId)
             put("name", playlist.name)
             put("description", playlist.description)
+            val safeCover = playlist.coverUrl?.takeIf {
+                it.startsWith("https://") || it.startsWith("http://")
+            }.orEmpty()
+            put("cover_url", safeCover)
             put("is_public", playlist.isPublic)
         }.toString()
         val req = baseRequest("${SupabaseConfig.baseUrl}/rest/v1/playlists", accessToken)
@@ -171,11 +178,32 @@ class SupabaseDatabaseService(
             put("song_id", songId)
             put("position", position)
         }.toString()
-        val req = baseRequest("${SupabaseConfig.baseUrl}/rest/v1/playlist_songs", accessToken)
+        val req = baseRequest("${SupabaseConfig.baseUrl}/rest/v1/playlist_songs?on_conflict=playlist_id,song_id", accessToken)
             .addHeader("Prefer", "resolution=merge-duplicates")
             .post(payload.toRequestBody(jsonType))
             .build()
         runCatching { client.newCall(req).execute().close() }
+    }
+
+    suspend fun reorderPlaylistSongsRemote(
+        playlistId: String,
+        orderedSongIds: List<String>,
+        accessToken: String
+    ) = withContext(Dispatchers.IO) {
+        if (!SupabaseConfig.isConfigured || accessToken.isBlank() || orderedSongIds.isEmpty()) return@withContext
+        orderedSongIds.forEachIndexed { idx, songId ->
+            val payload = JSONObject().apply {
+                put("position", idx)
+            }.toString()
+            val encodedSid = URLEncoder.encode(songId, StandardCharsets.UTF_8.name())
+            val req = baseRequest(
+                "${SupabaseConfig.baseUrl}/rest/v1/playlist_songs?playlist_id=eq.$playlistId&song_id=eq.$encodedSid",
+                accessToken
+            )
+                .patch(payload.toRequestBody(jsonType))
+                .build()
+            runCatching { client.newCall(req).execute().close() }
+        }
     }
 
     suspend fun removeSongFromPlaylistRemote(
@@ -229,6 +257,240 @@ class SupabaseDatabaseService(
             put("song_id", songId)
         }.toString()
         val req = baseRequest("${SupabaseConfig.baseUrl}/rest/v1/listening_history", accessToken)
+            .post(payload.toRequestBody(jsonType))
+            .build()
+        runCatching { client.newCall(req).execute().close() }
+    }
+
+    data class RemoteStreakRow(
+        val currentStreak: Int,
+        val longestStreak: Int,
+        val lastLoginDate: String?,
+        val recentActivityDates: Set<String>,
+        val loggedInToday: Boolean,
+        val streakReset: Boolean
+    )
+
+    suspend fun recordDailyLoginStreakRemote(
+        accessToken: String,
+        localDateIso: String
+    ): Result<RemoteStreakRow> = withContext(Dispatchers.IO) {
+        if (!SupabaseConfig.isConfigured || accessToken.isBlank()) {
+            return@withContext Result.failure(IllegalStateException("Supabase belum terhubung"))
+        }
+        val payload = JSONObject().apply {
+            put("p_local_date", localDateIso)
+        }.toString()
+        val req = baseRequest(
+            "${SupabaseConfig.baseUrl}/rest/v1/rpc/record_daily_login_streak",
+            accessToken
+        ).post(payload.toRequestBody(jsonType)).build()
+        runCatching {
+            client.newCall(req).execute().use { response ->
+                val raw = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    throw IllegalStateException("Gagal sinkronisasi streak (HTTP ${response.code})")
+                }
+                parseStreakRpcResponse(raw)
+                    ?: throw IllegalStateException("Format respons streak tidak valid")
+            }
+        }
+    }
+
+    suspend fun fetchUserStreakRemote(
+        userId: String,
+        accessToken: String
+    ): RemoteStreakRow? = withContext(Dispatchers.IO) {
+        if (!SupabaseConfig.isConfigured || accessToken.isBlank() || userId.isBlank()) return@withContext null
+        val url = "${SupabaseConfig.baseUrl}/rest/v1/user_streaks?select=current_streak,longest_streak,last_login_date,recent_activity_dates&user_id=eq.$userId&limit=1"
+        val req = baseRequest(url, accessToken).get().build()
+        runCatching {
+            client.newCall(req).execute().use { response ->
+                if (!response.isSuccessful) return@withContext null
+                parseStreakRpcResponse(response.body?.string().orEmpty())
+            }
+        }.getOrNull()
+    }
+
+    suspend fun fetchSearchHistoryRemote(
+        userId: String,
+        accessToken: String
+    ): Result<List<String>> = withContext(Dispatchers.IO) {
+        if (!SupabaseConfig.isConfigured || accessToken.isBlank() || userId.isBlank()) {
+            return@withContext Result.failure(IllegalStateException("Supabase belum terhubung"))
+        }
+        val url = "${SupabaseConfig.baseUrl}/rest/v1/search_history?select=query,updated_at&user_id=eq.$userId&order=updated_at.desc&limit=20"
+        val req = baseRequest(url, accessToken).get().build()
+        runCatching {
+            client.newCall(req).execute().use { response ->
+                val raw = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    throw IllegalStateException("Gagal mengambil riwayat pencarian (HTTP ${response.code})")
+                }
+                parseSearchHistoryJson(raw)
+            }
+        }
+    }
+
+    suspend fun upsertSearchHistoryRemote(
+        userId: String,
+        query: String,
+        accessToken: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        if (!SupabaseConfig.isConfigured || accessToken.isBlank() || userId.isBlank()) {
+            return@withContext Result.failure(IllegalStateException("Supabase belum terhubung"))
+        }
+        val cleaned = SearchHistorySanitizer.sanitize(query)
+            ?: return@withContext Result.failure(IllegalArgumentException("Kata kunci tidak valid"))
+        val normalized = SearchHistorySanitizer.normalizeKey(cleaned)
+            ?: return@withContext Result.failure(IllegalArgumentException("Kata kunci tidak valid"))
+
+        val payload = JSONObject().apply {
+            put("user_id", userId)
+            put("query", cleaned)
+            put("normalized_query", normalized)
+        }.toString()
+
+        val req = baseRequest(
+            "${SupabaseConfig.baseUrl}/rest/v1/search_history?on_conflict=user_id,normalized_query",
+            accessToken
+        )
+            .addHeader("Prefer", "resolution=merge-duplicates")
+            .post(payload.toRequestBody(jsonType))
+            .build()
+
+        runCatching {
+            client.newCall(req).execute().use { response ->
+                if (!response.isSuccessful) {
+                    throw IllegalStateException("Gagal menyimpan riwayat pencarian (HTTP ${response.code})")
+                }
+            }
+        }
+    }
+
+    suspend fun deleteSearchHistoryItemRemote(
+        userId: String,
+        query: String,
+        accessToken: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        if (!SupabaseConfig.isConfigured || accessToken.isBlank() || userId.isBlank()) {
+            return@withContext Result.failure(IllegalStateException("Supabase belum terhubung"))
+        }
+        val normalized = SearchHistorySanitizer.normalizeKey(query) ?: query.trim().lowercase()
+        val encoded = URLEncoder.encode(normalized, StandardCharsets.UTF_8.name())
+        val req = baseRequest(
+            "${SupabaseConfig.baseUrl}/rest/v1/search_history?user_id=eq.$userId&normalized_query=eq.$encoded",
+            accessToken
+        ).delete().build()
+
+        runCatching {
+            client.newCall(req).execute().use { response ->
+                if (!response.isSuccessful) {
+                    throw IllegalStateException("Gagal menghapus riwayat pencarian (HTTP ${response.code})")
+                }
+            }
+        }
+    }
+
+    suspend fun clearSearchHistoryRemote(
+        userId: String,
+        accessToken: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        if (!SupabaseConfig.isConfigured || accessToken.isBlank() || userId.isBlank()) {
+            return@withContext Result.failure(IllegalStateException("Supabase belum terhubung"))
+        }
+        val req = baseRequest(
+            "${SupabaseConfig.baseUrl}/rest/v1/search_history?user_id=eq.$userId",
+            accessToken
+        ).delete().build()
+
+        runCatching {
+            client.newCall(req).execute().use { response ->
+                if (!response.isSuccessful) {
+                    throw IllegalStateException("Gagal mengosongkan riwayat pencarian (HTTP ${response.code})")
+                }
+            }
+        }
+    }
+
+    data class RemoteTrackPlayStat(
+        val song: Song,
+        val playCount: Int,
+        val lastPlayedAtMs: Long
+    )
+
+    suspend fun fetchUserTrackStatsRemote(
+        userId: String,
+        accessToken: String
+    ): List<RemoteTrackPlayStat> = withContext(Dispatchers.IO) {
+        if (!SupabaseConfig.isConfigured || accessToken.isBlank() || userId.isBlank()) return@withContext emptyList()
+        val url = "${SupabaseConfig.baseUrl}/rest/v1/user_track_stats?select=song_id,title,artist_name,album_title,cover_url,audio_url,duration_ms,play_count,last_played_at&user_id=eq.$userId&order=play_count.desc&limit=50"
+        val req = baseRequest(url, accessToken).get().build()
+        runCatching {
+            client.newCall(req).execute().use { response ->
+                if (!response.isSuccessful) return@withContext emptyList()
+                val raw = response.body?.string().orEmpty()
+                if (raw.isBlank()) return@withContext emptyList()
+                val arr = JSONArray(raw)
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val sid = obj.optCleanString("song_id")
+                        val count = obj.optInt("play_count", 0)
+                        if (sid.isBlank() || count <= 0) continue
+                        val title = obj.optCleanString("title", "Lagu")
+                        val artist = obj.optCleanString("artist_name", "Artis")
+                        val album = obj.optCleanString("album_title", "Single")
+                        val cover = obj.optCleanString("cover_url").ifBlank { null }
+                        val audio = obj.optCleanString("audio_url")
+                        val duration = obj.optLong("duration_ms", 0L).coerceAtLeast(0L)
+                        add(
+                            RemoteTrackPlayStat(
+                                song = Song(
+                                    id = sid,
+                                    title = title,
+                                    artistName = artist,
+                                    albumTitle = album,
+                                    durationMs = duration,
+                                    coverUrl = cover,
+                                    audioUrl = audio,
+                                    sourceType = MusicSourceType.STREAMING
+                                ),
+                                playCount = count,
+                                lastPlayedAtMs = System.currentTimeMillis()
+                            )
+                        )
+                    }
+                }
+            }
+        }.getOrElse { emptyList() }
+    }
+
+    suspend fun upsertTrackPlayStatRemote(
+        userId: String,
+        song: Song,
+        playCount: Int,
+        accessToken: String
+    ) = withContext(Dispatchers.IO) {
+        if (!SupabaseConfig.isConfigured || accessToken.isBlank() || userId.isBlank() || playCount <= 0) return@withContext
+        val safeCover = song.coverUrl?.takeIf { it.startsWith("http://") || it.startsWith("https://") }.orEmpty()
+        val safeAudio = song.audioUrl.takeIf { it.startsWith("http://") || it.startsWith("https://") }.orEmpty()
+        val payload = JSONObject().apply {
+            put("user_id", userId)
+            put("song_id", song.id)
+            put("title", song.title)
+            put("artist_name", song.artistName)
+            put("album_title", song.albumTitle)
+            put("cover_url", safeCover)
+            put("audio_url", safeAudio)
+            put("duration_ms", song.durationMs)
+            put("play_count", playCount)
+        }.toString()
+        val req = baseRequest(
+            "${SupabaseConfig.baseUrl}/rest/v1/user_track_stats?on_conflict=user_id,song_id",
+            accessToken
+        )
+            .addHeader("Prefer", "resolution=merge-duplicates")
             .post(payload.toRequestBody(jsonType))
             .build()
         runCatching { client.newCall(req).execute().close() }
@@ -370,6 +632,52 @@ class SupabaseDatabaseService(
                     )
                 }
             }
+        }
+
+        fun parseStreakRpcResponse(raw: String): RemoteStreakRow? {
+            val trimmed = raw.trim()
+            if (trimmed.isBlank()) return null
+            val obj: JSONObject = when {
+                trimmed.startsWith("[") -> {
+                    val arr = JSONArray(trimmed)
+                    if (arr.length() == 0) return null
+                    arr.getJSONObject(0)
+                }
+                trimmed.startsWith("{") -> JSONObject(trimmed)
+                else -> return null
+            }
+            val datesArr = obj.optJSONArray("recent_activity_dates") ?: JSONArray()
+            val dates = buildSet {
+                for (i in 0 until datesArr.length()) {
+                    val d = datesArr.optString(i).trim()
+                    if (d.isNotBlank() && !d.equals("null", ignoreCase = true)) {
+                        add(d.take(10))
+                    }
+                }
+            }
+            val lastDate = obj.optCleanString("last_login_date").take(10).ifBlank { null }
+            return RemoteStreakRow(
+                currentStreak = obj.optInt("current_streak", 0).coerceAtLeast(0),
+                longestStreak = obj.optInt("longest_streak", 0).coerceAtLeast(0),
+                lastLoginDate = lastDate,
+                recentActivityDates = dates,
+                loggedInToday = obj.optBoolean("logged_in_today", false),
+                streakReset = obj.optBoolean("streak_reset", false)
+            )
+        }
+
+        fun parseSearchHistoryJson(raw: String): List<String> {
+            val trimmed = raw.trim()
+            if (trimmed.isBlank()) return emptyList()
+            val arr = JSONArray(trimmed)
+            val parsed = buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val q = obj.optCleanString("query")
+                    if (q.isNotBlank()) add(q)
+                }
+            }
+            return SearchHistorySanitizer.mergeOrderedHistory(primary = parsed)
         }
     }
 }

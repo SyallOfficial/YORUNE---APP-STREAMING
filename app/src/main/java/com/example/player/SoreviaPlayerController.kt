@@ -12,6 +12,7 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import com.example.data.domain.PlayCountSessionDeduplicator
 import com.example.data.model.MusicSourceType
 import com.example.data.model.PlayerState
 import com.example.data.model.RepeatMode
@@ -29,6 +30,21 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
+enum class RoomTransportMode {
+    NONE,
+    HOST,
+    LISTENER
+}
+
+interface RoomTransportCallbacks {
+    fun onHostPlayToggled(shouldPlay: Boolean, positionMs: Long)
+    fun onHostSeek(positionMs: Long)
+    fun onHostSkipNext()
+    fun onHostSkipPrevious()
+    fun onHostTrackEnded()
+    fun onListenerControlBlocked()
+}
+
 /**
  * Single global audio playback controller synchronizing ExoPlayer (hosted in SoreviaPlaybackService)
  * with QueueManager, AudioFocus / becoming-noisy awareness, buffering timeout protection, and UI state.
@@ -37,11 +53,14 @@ class SoreviaPlayerController(
     private val context: Context,
     private val isNetworkAvailable: () -> Boolean = { true },
     private val onTrackStarted: (Song, Long) -> Unit = { _, _ -> },
+    private val onQualifiedPlay: (Song) -> Unit = {},
+    private val resolveOfflineAudioUri: suspend (Song) -> String? = { null },
     private val resolveAudioStreamUrl: suspend (Song) -> Result<String> = { Result.success(it.audioUrl) },
     private val onStreamFailure: (Song) -> Unit = {}
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val queueManager = QueueManager()
+    private val playDeduplicator = PlayCountSessionDeduplicator()
 
     private var serviceBinder: SoreviaPlaybackService.LocalBinder? = null
     private var player: ExoPlayer? = null
@@ -55,36 +74,86 @@ class SoreviaPlayerController(
     private var pendingAction: ((ExoPlayer) -> Unit)? = null
     private var preMuteVolume: Float = 0.9f
 
+    @Volatile
+    private var roomTransportMode: RoomTransportMode = RoomTransportMode.NONE
+    private var roomCallbacks: RoomTransportCallbacks? = null
+    private var savedSoloSnap: QueueSnapshot? = null
+    private var savedSoloPositionMs: Long = 0L
+
     private val _playerState = MutableStateFlow(PlayerState())
     val playerState: StateFlow<PlayerState> = _playerState.asStateFlow()
 
     private val transportCallback = object : SoreviaPlaybackService.TransportCallback {
         override fun onPlayRequested() {
-            resumePlayback()
+            when (roomTransportMode) {
+                RoomTransportMode.LISTENER -> roomCallbacks?.onListenerControlBlocked()
+                RoomTransportMode.HOST -> {
+                    val pos = player?.currentPosition?.coerceAtLeast(0L) ?: _playerState.value.positionMs
+                    resumePlayback()
+                    roomCallbacks?.onHostPlayToggled(true, pos)
+                }
+                RoomTransportMode.NONE -> resumePlayback()
+            }
         }
 
         override fun onPauseRequested() {
-            pausePlayback()
+            when (roomTransportMode) {
+                RoomTransportMode.LISTENER -> roomCallbacks?.onListenerControlBlocked()
+                RoomTransportMode.HOST -> {
+                    val pos = player?.currentPosition?.coerceAtLeast(0L) ?: _playerState.value.positionMs
+                    pausePlayback()
+                    roomCallbacks?.onHostPlayToggled(false, pos)
+                }
+                RoomTransportMode.NONE -> pausePlayback()
+            }
         }
 
         override fun onPlayPauseRequested() {
-            togglePlayPause()
+            when (roomTransportMode) {
+                RoomTransportMode.LISTENER -> roomCallbacks?.onListenerControlBlocked()
+                RoomTransportMode.HOST -> {
+                    val nextPlay = !_playerState.value.isPlaying
+                    val pos = player?.currentPosition?.coerceAtLeast(0L) ?: _playerState.value.positionMs
+                    togglePlayPause()
+                    roomCallbacks?.onHostPlayToggled(nextPlay, pos)
+                }
+                RoomTransportMode.NONE -> togglePlayPause()
+            }
         }
 
         override fun onNextRequested() {
-            skipNext()
+            when (roomTransportMode) {
+                RoomTransportMode.LISTENER -> roomCallbacks?.onListenerControlBlocked()
+                RoomTransportMode.HOST -> roomCallbacks?.onHostSkipNext()
+                RoomTransportMode.NONE -> skipNext()
+            }
         }
 
         override fun onPreviousRequested() {
-            skipPrevious()
+            when (roomTransportMode) {
+                RoomTransportMode.LISTENER -> roomCallbacks?.onListenerControlBlocked()
+                RoomTransportMode.HOST -> roomCallbacks?.onHostSkipPrevious()
+                RoomTransportMode.NONE -> skipPrevious()
+            }
         }
 
         override fun onSeekRequested(positionMs: Long) {
-            seekTo(positionMs)
+            when (roomTransportMode) {
+                RoomTransportMode.LISTENER -> roomCallbacks?.onListenerControlBlocked()
+                RoomTransportMode.HOST -> {
+                    seekTo(positionMs)
+                    roomCallbacks?.onHostSeek(positionMs)
+                }
+                RoomTransportMode.NONE -> seekTo(positionMs)
+            }
         }
 
         override fun onStopRequested() {
-            stopPlayback()
+            if (roomTransportMode == RoomTransportMode.LISTENER) {
+                roomCallbacks?.onListenerControlBlocked()
+            } else {
+                stopPlayback()
+            }
         }
 
         override fun onBecomingNoisy() {
@@ -96,6 +165,10 @@ class SoreviaPlayerController(
                     isBuffering = false,
                     playbackNotice = "Perangkat audio dilepas. Pemutaran dijeda."
                 )
+            }
+            if (roomTransportMode == RoomTransportMode.HOST) {
+                val pos = player?.currentPosition?.coerceAtLeast(0L) ?: _playerState.value.positionMs
+                roomCallbacks?.onHostPlayToggled(false, pos)
             }
         }
     }
@@ -313,9 +386,6 @@ class SoreviaPlayerController(
             return
         }
         val safeIndex = startIndex.coerceIn(0, validSongs.lastIndex)
-        val target = validSongs[safeIndex]
-        if (!validateSourceAvailability(target)) return
-
         val snap = queueManager.setQueue(validSongs, safeIndex)
         playCurrentFromQueue(snap, startPositionMs = 0L)
     }
@@ -560,6 +630,178 @@ class SoreviaPlayerController(
         _playerState.update { it.copy(errorMessage = null, playbackNotice = null) }
     }
 
+    fun setRoomTransportCallbacks(callbacks: RoomTransportCallbacks?) {
+        roomCallbacks = callbacks
+    }
+
+    fun currentRoomMode(): RoomTransportMode = roomTransportMode
+
+    fun enterRoomAudioMode(
+        isHost: Boolean,
+        initialTrack: Song?,
+        queue: List<Song>,
+        startPositionMs: Long,
+        autoPlay: Boolean
+    ) {
+        if (roomTransportMode == RoomTransportMode.NONE) {
+            savedSoloSnap = queueManager.snapshot()
+            savedSoloPositionMs = player?.currentPosition?.coerceAtLeast(0L) ?: _playerState.value.positionMs
+        }
+        roomTransportMode = if (isHost) RoomTransportMode.HOST else RoomTransportMode.LISTENER
+
+        if (initialTrack == null) {
+            loadToken++
+            streamResolveJob?.cancel()
+            bufferingTimeoutJob?.cancel()
+            progressJob?.cancel()
+            player?.let { exo ->
+                exo.pause()
+                exo.stop()
+                exo.clearMediaItems()
+            }
+            serviceBinder?.demoteForeground()
+            val displayQueue = queue.filter { isValidPlayableUri(it.audioUrl) }
+            val snap = if (displayQueue.isNotEmpty()) {
+                queueManager.setQueue(displayQueue, 0)
+            } else {
+                queueManager.clearAll()
+            }
+            _playerState.update {
+                it.copy(
+                    queue = snap.queue,
+                    currentIndex = if (displayQueue.isNotEmpty()) 0 else -1,
+                    currentSong = null,
+                    isPlaying = false,
+                    isBuffering = false,
+                    positionMs = 0L,
+                    durationMs = 0L,
+                    playbackNotice = null
+                )
+            }
+            return
+        }
+
+        loadRoomTrack(
+            song = initialTrack,
+            queue = queue,
+            startPositionMs = startPositionMs,
+            autoPlay = autoPlay
+        )
+    }
+
+    fun exitRoomAudioMode() {
+        if (roomTransportMode == RoomTransportMode.NONE) return
+        roomTransportMode = RoomTransportMode.NONE
+
+        loadToken++
+        streamResolveJob?.cancel()
+        bufferingTimeoutJob?.cancel()
+        progressJob?.cancel()
+        player?.let { exo ->
+            exo.pause()
+            exo.stop()
+            exo.clearMediaItems()
+        }
+        serviceBinder?.demoteForeground()
+
+        val solo = savedSoloSnap
+        savedSoloSnap = null
+        val soloPos = savedSoloPositionMs
+        savedSoloPositionMs = 0L
+
+        if (solo != null && solo.queue.isNotEmpty() && solo.currentSong != null) {
+            val restoredSnap = queueManager.setQueue(solo.queue, solo.currentIndex.coerceIn(0, solo.queue.lastIndex))
+            _playerState.update {
+                it.copy(
+                    queue = restoredSnap.queue,
+                    currentIndex = restoredSnap.currentIndex,
+                    currentSong = restoredSnap.currentSong,
+                    durationMs = restoredSnap.currentSong?.durationMs ?: 0L,
+                    positionMs = soloPos.coerceAtLeast(0L),
+                    isPlaying = false,
+                    isBuffering = false,
+                    playbackNotice = null
+                )
+            }
+        } else {
+            val emptySnap = queueManager.clearAll()
+            _playerState.update {
+                it.copy(
+                    queue = emptySnap.queue,
+                    currentIndex = emptySnap.currentIndex,
+                    currentSong = null,
+                    isPlaying = false,
+                    isBuffering = false,
+                    positionMs = 0L,
+                    durationMs = 0L,
+                    playbackNotice = null
+                )
+            }
+        }
+    }
+
+    fun loadRoomTrack(
+        song: Song,
+        queue: List<Song>,
+        startPositionMs: Long,
+        autoPlay: Boolean
+    ) {
+        val mergedQueue = if (queue.any { it.id == song.id }) queue else listOf(song) + queue
+        val valid = mergedQueue.filter { isValidPlayableUri(it.audioUrl) }
+        val targetIndex = valid.indexOfFirst { it.id == song.id }.coerceAtLeast(0)
+        if (valid.isEmpty()) {
+            _playerState.update {
+                it.copy(isPlaying = false, isBuffering = false, errorMessage = "URL audio untuk \"${song.title}\" tidak valid.")
+            }
+            return
+        }
+        val snap = queueManager.setQueue(valid, targetIndex)
+        playCurrentFromQueue(snap, startPositionMs = startPositionMs.coerceAtLeast(0L), autoPlay = autoPlay)
+    }
+
+    fun updateRoomQueueDisplay(queue: List<Song>, activeTrackId: String?) {
+        val valid = queue.filter { isValidPlayableUri(it.audioUrl) }
+        val current = _playerState.value.currentSong
+        val effectiveQueue = when {
+            current != null && valid.none { it.id == current.id } -> listOf(current) + valid
+            else -> valid
+        }
+        if (effectiveQueue.isEmpty()) {
+            val snap = queueManager.clearAll()
+            _playerState.update {
+                it.copy(queue = snap.queue, currentIndex = snap.currentIndex)
+            }
+            return
+        }
+        val activeIdx = activeTrackId?.let { tid ->
+            effectiveQueue.indexOfFirst { it.id == tid }.takeIf { it >= 0 }
+        } ?: current?.let { c ->
+            effectiveQueue.indexOfFirst { it.id == c.id }.takeIf { it >= 0 }
+        } ?: 0
+        val snap = queueManager.setQueue(effectiveQueue, activeIdx.coerceIn(0, effectiveQueue.lastIndex))
+        _playerState.update {
+            it.copy(queue = snap.queue, currentIndex = snap.currentIndex)
+        }
+    }
+
+    fun syncRoomPositionQuietly(targetPositionMs: Long) {
+        val maxDur = _playerState.value.durationMs.takeIf { it > 0L } ?: Long.MAX_VALUE
+        val clamped = targetPositionMs.coerceIn(0L, maxDur)
+        _playerState.update { it.copy(positionMs = clamped) }
+        withPlayer { exo ->
+            exo.seekTo(clamped)
+            pushNotificationUpdate(promoteForeground = exo.isPlaying)
+        }
+    }
+
+    fun syncRoomPlayStateQuietly(shouldPlay: Boolean) {
+        if (shouldPlay) {
+            resumePlayback()
+        } else {
+            pausePlayback()
+        }
+    }
+
     fun release() {
         loadToken++
         streamResolveJob?.cancel()
@@ -579,6 +821,24 @@ class SoreviaPlayerController(
     }
 
     private fun handleTrackEnded(exo: ExoPlayer) {
+        if (roomTransportMode == RoomTransportMode.LISTENER) {
+            _playerState.update {
+                it.copy(isPlaying = false, isBuffering = false, positionMs = _playerState.value.durationMs.coerceAtLeast(0L))
+            }
+            exo.pause()
+            pushNotificationUpdate(promoteForeground = false)
+            return
+        }
+        if (roomTransportMode == RoomTransportMode.HOST) {
+            _playerState.update {
+                it.copy(isPlaying = false, isBuffering = false)
+            }
+            exo.pause()
+            pushNotificationUpdate(promoteForeground = false)
+            roomCallbacks?.onHostTrackEnded()
+            return
+        }
+
         val repeatMode = _playerState.value.repeatMode
         val nextIdx = queueManager.nextIndex(repeatMode = repeatMode, isAutoTransition = true)
         if (nextIdx == null) {
@@ -591,6 +851,12 @@ class SoreviaPlayerController(
             return
         }
         if (repeatMode == RepeatMode.ONE) {
+            _playerState.value.currentSong?.let { activeSong ->
+                val loopToken = "repeat_${++loadToken}_${activeSong.id}"
+                if (playDeduplicator.shouldCountPlay(loopToken, activeSong.id)) {
+                    onQualifiedPlay(activeSong)
+                }
+            }
             exo.seekTo(0L)
             exo.play()
             return
@@ -598,9 +864,18 @@ class SoreviaPlayerController(
         playCurrentFromQueue(queueManager.snapshot(), 0L)
     }
 
-    private fun playCurrentFromQueue(snap: QueueSnapshot, startPositionMs: Long) {
+    private fun playCurrentFromQueue(
+        snap: QueueSnapshot,
+        startPositionMs: Long,
+        autoPlay: Boolean = true
+    ) {
         val song = snap.currentSong ?: return
-        if (!validateSourceAvailability(song)) return
+        if (!isValidPlayableUri(song.audioUrl)) {
+            _playerState.update {
+                it.copy(isBuffering = false, isPlaying = false, errorMessage = "URL audio untuk \"${song.title}\" tidak valid.")
+            }
+            return
+        }
 
         streamResolveJob?.cancel()
         val myToken = ++loadToken
@@ -620,58 +895,93 @@ class SoreviaPlayerController(
         }
         onTrackStarted(song, startPositionMs)
         startBufferingTimeout(timeoutMs = if (song.needsStreamResolution) 22_000L else 12_000L)
-        ensureForegroundServiceStarted()
-        pushNotificationUpdate(promoteForeground = true)
-
-        if (!song.needsStreamResolution) {
-            withPlayer { exo ->
-                if (myToken != loadToken) return@withPlayer
-                exo.stop()
-                exo.setMediaItem(song.toMediaItem(song.audioUrl), startPositionMs)
-                exo.prepare()
-                exo.play()
-            }
-            return
+        if (autoPlay) {
+            ensureForegroundServiceStarted()
         }
+        pushNotificationUpdate(promoteForeground = autoPlay)
 
         player?.stop()
         streamResolveJob = scope.launch {
-            val result = resolveAudioStreamUrl(song)
+            val offlineUri = resolveOfflineAudioUri(song)
             if (myToken != loadToken || _playerState.value.currentSong?.id != song.id) {
                 return@launch
             }
-            result.onSuccess { resolvedUrl ->
-                if (!isValidPlayableUri(resolvedUrl) || isYouTubeWatchUrl(resolvedUrl)) {
+
+            if (!offlineUri.isNullOrBlank() && isValidPlayableUri(offlineUri)) {
+                val playSessionToken = "play_${myToken}_${song.id}"
+                if (autoPlay && playDeduplicator.shouldCountPlay(playSessionToken, song.id)) {
+                    onQualifiedPlay(song)
+                }
+                withPlayer { exo ->
+                    if (myToken != loadToken) return@withPlayer
+                    exo.stop()
+                    exo.setMediaItem(song.toMediaItem(offlineUri), startPositionMs)
+                    exo.prepare()
+                    if (autoPlay) exo.play() else exo.pause()
+                }
+                return@launch
+            }
+
+            if (song.sourceType == MusicSourceType.STREAMING && !isNetworkAvailable()) {
+                bufferingTimeoutJob?.cancel()
+                _playerState.update {
+                    it.copy(
+                        isBuffering = false,
+                        isPlaying = false,
+                        errorMessage = "Tidak ada koneksi internet untuk memutar \"${song.title}\"."
+                    )
+                }
+                pushNotificationUpdate(promoteForeground = false)
+                return@launch
+            }
+
+            val resolvedUri = if (!song.needsStreamResolution) {
+                song.audioUrl
+            } else {
+                val res = resolveAudioStreamUrl(song)
+                if (myToken != loadToken || _playerState.value.currentSong?.id != song.id) {
+                    return@launch
+                }
+                res.getOrElse { err ->
                     bufferingTimeoutJob?.cancel()
                     onStreamFailure(song)
                     _playerState.update {
                         it.copy(
                             isBuffering = false,
                             isPlaying = false,
-                            errorMessage = "URL stream audio untuk \"${song.title}\" tidak valid."
+                            errorMessage = err.message ?: "Gagal memuat stream \"${song.title}\"."
                         )
                     }
                     pushNotificationUpdate(promoteForeground = false)
-                    return@onSuccess
+                    return@launch
                 }
-                withPlayer { exo ->
-                    if (myToken != loadToken) return@withPlayer
-                    exo.stop()
-                    exo.setMediaItem(song.toMediaItem(resolvedUrl), startPositionMs)
-                    exo.prepare()
-                    exo.play()
-                }
-            }.onFailure { err ->
+            }
+
+            if (!isValidPlayableUri(resolvedUri) || isYouTubeWatchUrl(resolvedUri)) {
                 bufferingTimeoutJob?.cancel()
                 onStreamFailure(song)
                 _playerState.update {
                     it.copy(
                         isBuffering = false,
                         isPlaying = false,
-                        errorMessage = err.message ?: "Gagal memuat stream \"${song.title}\"."
+                        errorMessage = "URL stream audio untuk \"${song.title}\" tidak valid."
                     )
                 }
                 pushNotificationUpdate(promoteForeground = false)
+                return@launch
+            }
+
+            val playSessionToken = "play_${myToken}_${song.id}"
+            if (autoPlay && playDeduplicator.shouldCountPlay(playSessionToken, song.id)) {
+                onQualifiedPlay(song)
+            }
+
+            withPlayer { exo ->
+                if (myToken != loadToken) return@withPlayer
+                exo.stop()
+                exo.setMediaItem(song.toMediaItem(resolvedUri), startPositionMs)
+                exo.prepare()
+                if (autoPlay) exo.play() else exo.pause()
             }
         }
     }
@@ -699,22 +1009,6 @@ class SoreviaPlayerController(
             isBuffering = state.isBuffering,
             promoteForeground = promoteForeground
         )
-    }
-
-    private fun validateSourceAvailability(song: Song): Boolean {
-        if (!isValidPlayableUri(song.audioUrl)) {
-            _playerState.update {
-                it.copy(isBuffering = false, isPlaying = false, errorMessage = "URL audio untuk \"${song.title}\" tidak valid.")
-            }
-            return false
-        }
-        if (song.sourceType == MusicSourceType.STREAMING && !isNetworkAvailable()) {
-            _playerState.update {
-                it.copy(isBuffering = false, isPlaying = false, errorMessage = "Tidak ada koneksi internet untuk memutar \"${song.title}\".")
-            }
-            return false
-        }
-        return true
     }
 
     private fun startBufferingTimeout(timeoutMs: Long = 12_000L) {

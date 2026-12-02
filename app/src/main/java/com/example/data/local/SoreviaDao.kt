@@ -68,4 +68,52 @@ interface SoreviaDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertHistory(entry: ListeningHistoryEntity)
+
+    @Query("UPDATE playlist_songs SET position = :position WHERE playlistId = :playlistId AND songId = :songId")
+    suspend fun updatePlaylistSongPosition(playlistId: String, songId: String, position: Int)
+
+    @Query("SELECT songId FROM playlist_songs WHERE playlistId = :playlistId ORDER BY position ASC")
+    suspend fun getPlaylistSongIds(playlistId: String): List<String>
+
+    @Query("SELECT * FROM downloaded_songs ORDER BY downloadedAt DESC")
+    fun observeDownloadedSongs(): Flow<List<DownloadedSongEntity>>
+
+    @Upsert
+    suspend fun upsertDownloadedSong(entity: DownloadedSongEntity)
+
+    @Query("DELETE FROM downloaded_songs WHERE songId = :songId")
+    suspend fun deleteDownloadedSong(songId: String)
+
+    @Query("SELECT * FROM downloaded_songs WHERE songId = :songId LIMIT 1")
+    suspend fun getDownloadedSong(songId: String): DownloadedSongEntity?
+
+    @Query("SELECT * FROM uploaded_songs ORDER BY importedAt DESC")
+    fun observeUploadedSongs(): Flow<List<UploadedSongEntity>>
+
+    @Upsert
+    suspend fun upsertUploadedSong(entity: UploadedSongEntity)
+
+    @Query("DELETE FROM uploaded_songs WHERE songId = :songId")
+    suspend fun deleteUploadedSong(songId: String)
+
+    @Query("SELECT * FROM uploaded_songs WHERE songId = :songId LIMIT 1")
+    suspend fun getUploadedSong(songId: String): UploadedSongEntity?
+
+    @Query("UPDATE songs SET title = :title, artistName = :artistName, albumTitle = :albumTitle WHERE id = :songId")
+    suspend fun updateSongMetadata(songId: String, title: String, artistName: String, albumTitle: String)
+
+    @Query("SELECT * FROM track_play_stats WHERE playCount > 0 ORDER BY playCount DESC, lastPlayedAt DESC LIMIT 50")
+    fun observeTopTrackStats(): Flow<List<TrackPlayStatEntity>>
+
+    @Query("SELECT * FROM track_play_stats")
+    suspend fun getAllTrackPlayStats(): List<TrackPlayStatEntity>
+
+    @Query("SELECT * FROM track_play_stats WHERE songId = :songId LIMIT 1")
+    suspend fun getTrackPlayStat(songId: String): TrackPlayStatEntity?
+
+    @Upsert
+    suspend fun upsertTrackPlayStat(stat: TrackPlayStatEntity)
+
+    @Upsert
+    suspend fun upsertTrackPlayStats(stats: List<TrackPlayStatEntity>)
 }

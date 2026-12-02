@@ -7,12 +7,14 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.data.domain.SearchHistorySanitizer
 import com.example.data.model.RepeatMode
 import com.example.data.model.StreamingQuality
 import com.example.data.model.UserSession
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import org.json.JSONArray
 
 private val Context.soreviaDataStore by preferencesDataStore(name = "sorevia_prefs")
 
@@ -39,7 +41,29 @@ class UserPreferencesRepository(private val context: Context) {
         val COMPACT_LAYOUT = booleanPreferencesKey("compact_layout")
         val LAST_PLAYED_SONG_ID = stringPreferencesKey("last_played_song_id")
         val LAST_POSITION_MS = androidx.datastore.preferences.core.longPreferencesKey("last_position_ms")
+        val BMKG_ADM4 = stringPreferencesKey("bmkg_adm4")
+        val BMKG_CITY_LABEL = stringPreferencesKey("bmkg_city_label")
+        val BMKG_USE_GPS = booleanPreferencesKey("bmkg_use_gps")
+        val STREAK_OWNER_KEY = stringPreferencesKey("streak_owner_key")
+        val STREAK_CURRENT = androidx.datastore.preferences.core.intPreferencesKey("streak_current")
+        val STREAK_LONGEST = androidx.datastore.preferences.core.intPreferencesKey("streak_longest")
+        val STREAK_LAST_LOGIN_DATE = stringPreferencesKey("streak_last_login_date")
+        val STREAK_ACTIVITY_DATES = stringPreferencesKey("streak_activity_dates_joined")
     }
+
+    data class StoredBmkgPreference(
+        val adm4: String = "",
+        val cityLabel: String = "",
+        val useGps: Boolean = true
+    )
+
+    data class StoredStreakSnapshot(
+        val ownerKey: String = "",
+        val currentStreak: Int = 0,
+        val longestStreak: Int = 0,
+        val lastLoginDate: String? = null,
+        val activityDates: Set<String> = emptySet()
+    )
 
     val userSessionFlow: Flow<UserSession> = context.soreviaDataStore.data.map { prefs ->
         UserSession(
@@ -70,11 +94,7 @@ class UserPreferencesRepository(private val context: Context) {
     val autoPlayNextFlow: Flow<Boolean> = context.soreviaDataStore.data.map { it[Keys.AUTO_PLAY_NEXT] ?: true }
 
     val searchHistoryFlow: Flow<List<String>> = context.soreviaDataStore.data.map { prefs ->
-        prefs[Keys.SEARCH_HISTORY]
-            .orEmpty()
-            .split("||")
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
+        decodeSearchHistory(prefs[Keys.SEARCH_HISTORY].orEmpty())
     }
 
     val savedAlbumsFlow: Flow<Set<String>> = context.soreviaDataStore.data.map {
@@ -95,6 +115,29 @@ class UserPreferencesRepository(private val context: Context) {
 
     val lastPlayedFlow: Flow<Pair<String?, Long>> = context.soreviaDataStore.data.map { prefs ->
         prefs[Keys.LAST_PLAYED_SONG_ID] to (prefs[Keys.LAST_POSITION_MS] ?: 0L)
+    }
+
+    val bmkgPreferenceFlow: Flow<StoredBmkgPreference> = context.soreviaDataStore.data.map { prefs ->
+        StoredBmkgPreference(
+            adm4 = prefs[Keys.BMKG_ADM4].orEmpty(),
+            cityLabel = prefs[Keys.BMKG_CITY_LABEL].orEmpty(),
+            useGps = prefs[Keys.BMKG_USE_GPS] ?: true
+        )
+    }
+
+    val streakSnapshotFlow: Flow<StoredStreakSnapshot> = context.soreviaDataStore.data.map { prefs ->
+        StoredStreakSnapshot(
+            ownerKey = prefs[Keys.STREAK_OWNER_KEY].orEmpty(),
+            currentStreak = (prefs[Keys.STREAK_CURRENT] ?: 0).coerceAtLeast(0),
+            longestStreak = (prefs[Keys.STREAK_LONGEST] ?: 0).coerceAtLeast(0),
+            lastLoginDate = prefs[Keys.STREAK_LAST_LOGIN_DATE]?.takeIf { it.isNotBlank() },
+            activityDates = prefs[Keys.STREAK_ACTIVITY_DATES]
+                .orEmpty()
+                .split(",")
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .toSet()
+        )
     }
 
     suspend fun saveSession(session: UserSession) {
@@ -164,27 +207,38 @@ class UserPreferencesRepository(private val context: Context) {
     }
 
     suspend fun addSearchHistory(query: String) {
-        val cleaned = query.trim().replace("||", " ")
-        if (cleaned.length < 2) return
+        val cleaned = SearchHistorySanitizer.sanitize(query) ?: return
         context.soreviaDataStore.edit { prefs ->
-            val current = prefs[Keys.SEARCH_HISTORY]
-                .orEmpty()
-                .split("||")
-                .map { it.trim() }
-                .filter { it.isNotEmpty() && !it.equals(cleaned, ignoreCase = true) }
-            val updated = (listOf(cleaned) + current).take(10)
-            prefs[Keys.SEARCH_HISTORY] = updated.joinToString("||")
+            val current = decodeSearchHistory(prefs[Keys.SEARCH_HISTORY].orEmpty())
+            val updated = SearchHistorySanitizer.mergeOrderedHistory(
+                primary = listOf(cleaned),
+                secondary = current,
+                maxItems = MAX_SEARCH_HISTORY_ITEMS
+            )
+            prefs[Keys.SEARCH_HISTORY] = encodeSearchHistory(updated)
         }
     }
 
     suspend fun removeSearchHistory(query: String) {
+        val targetKey = SearchHistorySanitizer.normalizeKey(query) ?: query.trim().lowercase()
         context.soreviaDataStore.edit { prefs ->
-            val updated = prefs[Keys.SEARCH_HISTORY]
-                .orEmpty()
-                .split("||")
-                .map { it.trim() }
-                .filter { it.isNotEmpty() && !it.equals(query.trim(), ignoreCase = true) }
-            prefs[Keys.SEARCH_HISTORY] = updated.joinToString("||")
+            val updated = decodeSearchHistory(prefs[Keys.SEARCH_HISTORY].orEmpty())
+                .filterNot { it.trim().lowercase() == targetKey }
+            prefs[Keys.SEARCH_HISTORY] = encodeSearchHistory(updated)
+        }
+    }
+
+    suspend fun replaceSearchHistory(items: List<String>) {
+        val sanitized = SearchHistorySanitizer.mergeOrderedHistory(
+            primary = items,
+            maxItems = MAX_SEARCH_HISTORY_ITEMS
+        )
+        context.soreviaDataStore.edit { prefs ->
+            if (sanitized.isEmpty()) {
+                prefs.remove(Keys.SEARCH_HISTORY)
+            } else {
+                prefs[Keys.SEARCH_HISTORY] = encodeSearchHistory(sanitized)
+            }
         }
     }
 
@@ -242,5 +296,68 @@ class UserPreferencesRepository(private val context: Context) {
                 prefs[Keys.LAST_POSITION_MS] = positionMs.coerceAtLeast(0L)
             }
         }
+    }
+
+    suspend fun saveBmkgCityPreference(adm4: String, cityLabel: String, useGps: Boolean) {
+        context.soreviaDataStore.edit { prefs ->
+            prefs[Keys.BMKG_ADM4] = adm4
+            prefs[Keys.BMKG_CITY_LABEL] = cityLabel
+            prefs[Keys.BMKG_USE_GPS] = useGps
+        }
+    }
+
+    suspend fun setBmkgUseGps(useGps: Boolean) {
+        context.soreviaDataStore.edit { prefs ->
+            prefs[Keys.BMKG_USE_GPS] = useGps
+        }
+    }
+
+    suspend fun saveStreakSnapshot(snapshot: StoredStreakSnapshot) {
+        context.soreviaDataStore.edit { prefs ->
+            prefs[Keys.STREAK_OWNER_KEY] = snapshot.ownerKey
+            prefs[Keys.STREAK_CURRENT] = snapshot.currentStreak.coerceAtLeast(0)
+            prefs[Keys.STREAK_LONGEST] = snapshot.longestStreak.coerceAtLeast(0)
+            if (snapshot.lastLoginDate.isNullOrBlank()) {
+                prefs.remove(Keys.STREAK_LAST_LOGIN_DATE)
+            } else {
+                prefs[Keys.STREAK_LAST_LOGIN_DATE] = snapshot.lastLoginDate
+            }
+            val cleanedDates = snapshot.activityDates
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .sorted()
+                .takeLast(14)
+            prefs[Keys.STREAK_ACTIVITY_DATES] = cleanedDates.joinToString(",")
+        }
+    }
+
+    private fun decodeSearchHistory(raw: String): List<String> {
+        if (raw.isBlank()) return emptyList()
+        val parsed = if (raw.trimStart().startsWith("[")) {
+            runCatching {
+                val arr = JSONArray(raw)
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        add(arr.optString(i))
+                    }
+                }
+            }.getOrElse { emptyList() }
+        } else {
+            raw.split("||")
+        }
+        return SearchHistorySanitizer.mergeOrderedHistory(
+            primary = parsed,
+            maxItems = MAX_SEARCH_HISTORY_ITEMS
+        )
+    }
+
+    private fun encodeSearchHistory(items: List<String>): String {
+        val arr = JSONArray()
+        items.forEach { arr.put(it) }
+        return arr.toString()
+    }
+
+    companion object {
+        const val MAX_SEARCH_HISTORY_ITEMS = 15
     }
 }

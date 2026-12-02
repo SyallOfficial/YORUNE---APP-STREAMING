@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -16,12 +17,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Explore
-import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.LibraryMusic
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.rounded.Explore
-import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Person
@@ -39,8 +40,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.data.model.AppTab
 import com.example.ui.theme.SoreviaAccent
 import com.example.ui.theme.SoreviaBlack
@@ -54,7 +57,7 @@ private fun tabIcons(tab: AppTab): Pair<ImageVector, ImageVector> = when (tab) {
     AppTab.HOME -> Icons.Rounded.Home to Icons.Outlined.Home
     AppTab.EXPLORE -> Icons.Rounded.Explore to Icons.Outlined.Explore
     AppTab.LIBRARY -> Icons.Rounded.LibraryMusic to Icons.Outlined.LibraryMusic
-    AppTab.FAVORITES -> Icons.Rounded.Favorite to Icons.Outlined.FavoriteBorder
+    AppTab.LISTEN_TOGETHER -> Icons.Rounded.Groups to Icons.Outlined.Groups
     AppTab.PROFILE -> Icons.Rounded.Person to Icons.Outlined.Person
 }
 
@@ -69,13 +72,13 @@ fun BottomNavigation(
         modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = 14.dp, vertical = 10.dp)
+            .padding(horizontal = 12.dp, vertical = 10.dp)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .liquidGlass(cornerRadius = 26.dp, strong = true, highContrast = highContrast)
-                .padding(horizontal = 6.dp, vertical = 6.dp),
+                .padding(horizontal = 5.dp, vertical = 5.dp),
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -95,10 +98,11 @@ fun BottomNavigation(
                 Column(
                     modifier = Modifier
                         .weight(1f)
+                        .defaultMinSize(minHeight = 52.dp)
                         .clip(RoundedCornerShape(18.dp))
                         .background(pillColor)
                         .glassClickable { onSelectTab(tab) }
-                        .padding(vertical = 8.dp)
+                        .padding(horizontal = 2.dp, vertical = 6.dp)
                         .testTag("nav_tab_${tab.name.lowercase()}"),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
@@ -107,14 +111,18 @@ fun BottomNavigation(
                         imageVector = if (selected) filledIcon else outlinedIcon,
                         contentDescription = tab.label,
                         tint = contentTint,
-                        modifier = Modifier.size(21.dp)
+                        modifier = Modifier.size(20.dp)
                     )
-                    Spacer(modifier = Modifier.height(3.dp))
+                    Spacer(modifier = Modifier.height(2.dp))
                     Text(
                         text = tab.label,
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.sp,
+                            lineHeight = 11.sp
+                        ),
                         color = contentTint,
-                        maxLines = 1,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -151,7 +159,13 @@ fun SoreviaNavRail(
                         contentDescription = tab.label
                     )
                 },
-                label = { Text(tab.label, style = MaterialTheme.typography.labelSmall) },
+                label = {
+                    Text(
+                        text = tab.label,
+                        style = MaterialTheme.typography.labelSmall,
+                        textAlign = TextAlign.Center
+                    )
+                },
                 colors = NavigationRailItemDefaults.colors(
                     selectedIconColor = SoreviaBlack,
                     selectedTextColor = SoreviaTextPrimary,

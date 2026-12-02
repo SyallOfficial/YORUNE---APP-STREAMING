@@ -103,6 +103,68 @@ class SoreviaMusicApiService(
         }
     }
 
+    data class PaginatedCategoryResult(
+        val songs: List<Song>,
+        val nextQueryIndex: Int,
+        val hasMoreQueries: Boolean,
+        val errorMessage: String? = null
+    )
+
+    suspend fun fetchCategorySongsPage(
+        categoryName: String,
+        queries: List<String>,
+        existingSongIds: Set<String> = emptySet(),
+        startQueryIndex: Int = 0,
+        targetNewCount: Int = 30,
+        maxQueriesPerCall: Int = 4
+    ): PaginatedCategoryResult = withContext(Dispatchers.IO) {
+        if (queries.isEmpty() || startQueryIndex >= queries.size) {
+            return@withContext PaginatedCategoryResult(
+                songs = emptyList(),
+                nextQueryIndex = queries.size,
+                hasMoreQueries = false
+            )
+        }
+
+        val collected = LinkedHashMap<String, Song>()
+        val seenIds = existingSongIds.toMutableSet()
+        var idx = startQueryIndex.coerceAtLeast(0)
+        var queriesExecuted = 0
+        var lastError: String? = null
+        var hadAnySuccess = false
+
+        while (idx < queries.size && queriesExecuted < maxQueriesPerCall && collected.size < targetNewCount) {
+            val q = queries[idx]
+            val result = search(
+                query = q,
+                type = "songs",
+                markPopular = false,
+                markNewRelease = false,
+                defaultGenre = categoryName
+            )
+            idx++
+            queriesExecuted++
+
+            result.onSuccess { res ->
+                hadAnySuccess = true
+                res.songs.forEach { song ->
+                    if (seenIds.add(song.id)) {
+                        collected[song.id] = song.copy(genre = categoryName)
+                    }
+                }
+            }.onFailure { err ->
+                lastError = err.message ?: "Gagal memuat lagu $categoryName"
+            }
+        }
+
+        PaginatedCategoryResult(
+            songs = collected.values.toList(),
+            nextQueryIndex = idx,
+            hasMoreQueries = idx < queries.size,
+            errorMessage = if (!hadAnySuccess && collected.isEmpty()) lastError else null
+        )
+    }
+
     suspend fun fetchArtistDetail(
         artistId: String,
         fallbackName: String = "",

@@ -39,26 +39,38 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.AppTab
+import com.example.data.model.CollectionType
+import com.example.data.model.PlaylistSortOption
 import com.example.data.model.Song
+import com.example.ui.components.AddSongToRoomModal
 import com.example.ui.components.AddToPlaylistModal
 import com.example.ui.components.AlbumDetailModal
 import com.example.ui.components.ArtistDetailModal
+import com.example.ui.components.BmkgCityPickerModal
 import com.example.ui.components.BottomNavigation
 import com.example.ui.components.CreatePlaylistModal
+import com.example.ui.components.CreateRoomModal
+import com.example.ui.components.DeletePlaylistConfirmModal
+import com.example.ui.components.DiscoveryDetailModal
 import com.example.ui.components.EditPlaylistModal
 import com.example.ui.components.EditProfileModal
+import com.example.ui.components.EditUploadedTrackModal
 import com.example.ui.components.ExpandedPlayer
+import com.example.ui.components.JoinRoomModal
 import com.example.ui.components.LoadingState
 import com.example.ui.components.MiniPlayer
+import com.example.ui.components.PlaylistAddSongsModal
 import com.example.ui.components.PlaylistDetailScreen
 import com.example.ui.components.QueueBottomSheet
+import com.example.ui.components.RoomCreatedModal
 import com.example.ui.components.SoreviaNavRail
 import com.example.ui.components.ToastNotification
 import com.example.ui.screens.AuthScreen
+import com.example.ui.screens.CollectionDetailScreen
 import com.example.ui.screens.ExploreScreen
-import com.example.ui.screens.FavoritesScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.LibraryScreen
+import com.example.ui.screens.ListenTogetherScreen
 import com.example.ui.screens.ProfileScreen
 import com.example.ui.theme.LiquidGlassAmbientBackdrop
 import com.example.ui.theme.SoreviaBlack
@@ -120,10 +132,40 @@ private fun SoreviaRootApp(
         contract = ActivityResultContracts.RequestPermission()
     ) { }
 
+    val locationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        viewModel.onLocationPermissionResult(granted)
+    }
+
+    val requestCoarseLocationForWeather: () -> Unit = {
+        val granted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.ACCESS_COARSE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            viewModel.onLocationPermissionResult(true)
+        } else {
+            locationPermissionLauncher.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
+        }
+    }
+
     val localAudioPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
         viewModel.importLocalAudioUris(uris)
+    }
+
+    val deviceFolderPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        viewModel.importDeviceAudioFolder(treeUri)
+    }
+
+    val uploadAudioPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        viewModel.importUploadedAudioUris(uris)
     }
 
     val ensureNotificationPermissionThenPlay: (Song, List<Song>) -> Unit = { song, queue ->
@@ -211,27 +253,80 @@ private fun SoreviaRootApp(
                         .fillMaxSize()
                 ) {
                     val openPlaylist = uiState.selectedPlaylist
+                    val openCollection = uiState.activeCollectionDetail
+                    val downloadedIds = uiState.downloadedTracks.map { it.song.id }.toSet()
                     if (openPlaylist != null) {
                         val songMap = uiState.allSongs.associateBy { it.id }
-                        val plSongs = openPlaylist.songIds.mapNotNull { songMap[it] }
+                        val rawPlSongs = openPlaylist.songIds.mapNotNull { songMap[it] }
+                        val sortedPlSongs = when (uiState.playlistDetailSort) {
+                            PlaylistSortOption.CUSTOM -> rawPlSongs
+                            PlaylistSortOption.TITLE_AZ -> rawPlSongs.sortedBy { it.title.lowercase() }
+                            PlaylistSortOption.ARTIST_AZ -> rawPlSongs.sortedBy { it.artistName.lowercase() }
+                            PlaylistSortOption.DURATION -> rawPlSongs.sortedByDescending { it.durationMs }
+                        }
                         PlaylistDetailScreen(
                             playlist = openPlaylist,
-                            songs = plSongs,
+                            songs = sortedPlSongs,
+                            sortOption = uiState.playlistDetailSort,
                             currentSongId = uiState.playerState.currentSong?.id,
                             isPlaying = uiState.playerState.isPlaying,
+                            downloadedSongIds = downloadedIds,
+                            downloadProgressMap = uiState.downloadProgressMap,
                             highContrast = hc,
                             onBack = { viewModel.openPlaylist(null) },
-                            onPlayAll = { viewModel.playPlaylist(openPlaylist, 0) },
-                            onPlaySong = { idx -> viewModel.playPlaylist(openPlaylist, idx) },
+                            onPlayAll = {
+                                if (sortedPlSongs.isNotEmpty()) {
+                                    ensureNotificationPermissionThenPlay(sortedPlSongs.first(), sortedPlSongs)
+                                }
+                            },
+                            onShuffleAll = { viewModel.playShuffled(sortedPlSongs) },
+                            onPlaySong = { idx ->
+                                sortedPlSongs.getOrNull(idx)?.let { track ->
+                                    ensureNotificationPermissionThenPlay(track, sortedPlSongs)
+                                }
+                            },
+                            onSelectSort = { viewModel.setPlaylistDetailSort(it) },
+                            onAddSongsClick = { viewModel.openPlaylistAddSongsModal(openPlaylist) },
+                            onMoveTrack = { from, to -> viewModel.movePlaylistTrack(openPlaylist.id, from, to) },
                             onToggleFavorite = { viewModel.toggleFavorite(it) },
                             onAddToPlaylist = { viewModel.setSongForPlaylistPicker(it) },
                             onAddToQueue = { viewModel.addToQueue(it) },
                             onPlayNext = { viewModel.playNext(it) },
+                            onDownloadSong = { viewModel.downloadSongOffline(it) },
+                            onDeleteDownload = { viewModel.deleteDownloadedSong(it) },
                             onRemoveFromPlaylist = { songId ->
                                 viewModel.removeSongFromPlaylist(openPlaylist.id, songId)
                             },
                             onEditPlaylist = { viewModel.setEditingPlaylist(openPlaylist) },
-                            onDeletePlaylist = { viewModel.deletePlaylist(openPlaylist.id) }
+                            onDeletePlaylist = { viewModel.requestDeletePlaylist(openPlaylist) }
+                        )
+                    } else if (openCollection != null) {
+                        CollectionDetailScreen(
+                            collectionType = openCollection,
+                            uiState = uiState,
+                            sortSongs = { list, sort -> viewModel.sortSongs(list, sort) },
+                            onBack = { viewModel.openCollectionDetail(null) },
+                            onSelectSort = { viewModel.setCollectionSort(it) },
+                            onPlaySong = ensureNotificationPermissionThenPlay,
+                            onShufflePlay = { viewModel.playShuffled(it) },
+                            onToggleFavorite = { viewModel.toggleFavorite(it) },
+                            onAddToPlaylist = { viewModel.setSongForPlaylistPicker(it) },
+                            onAddToQueue = { viewModel.addToQueue(it) },
+                            onPlayNext = { viewModel.playNext(it) },
+                            onDownloadSong = { viewModel.downloadSongOffline(it) },
+                            onDeleteDownload = { viewModel.deleteDownloadedSong(it) },
+                            onPickDeviceAudioFiles = {
+                                localAudioPickerLauncher.launch(arrayOf("audio/*"))
+                            },
+                            onPickDeviceAudioFolder = {
+                                deviceFolderPickerLauncher.launch(null)
+                            },
+                            onScanDeviceMediaStore = { viewModel.scanDeviceMediaStoreAudio() },
+                            onUploadAudioFiles = {
+                                uploadAudioPickerLauncher.launch(arrayOf("audio/*"))
+                            },
+                            onEditUploadedTrack = { viewModel.setEditingUploadedTrack(it) },
+                            onDeleteUploadedTrack = { viewModel.deleteUploadedTrack(it) }
                         )
                     } else {
                         AnimatedContent(
@@ -244,6 +339,7 @@ private fun SoreviaRootApp(
                                     uiState = uiState,
                                     onOpenExplore = { viewModel.openExploreFromHome() },
                                     onOpenExploreWithQuery = { q -> viewModel.openExploreFromHome(q) },
+                                    onOpenArtist = { viewModel.openArtistDetail(it) },
                                     onOpenAlbum = { viewModel.openAlbumDetail(it) },
                                     onRefreshCatalog = { viewModel.refreshCatalog() },
                                     onImportLocalMusic = {
@@ -254,10 +350,21 @@ private fun SoreviaRootApp(
                                     onPlayPlaylist = { viewModel.playPlaylist(it, 0) },
                                     onCreatePlaylist = { viewModel.setShowCreatePlaylistDialog(true) },
                                     onToggleSaveAlbum = { viewModel.toggleSavedAlbum(it) },
+                                    onToggleFollowArtist = { viewModel.toggleFollowedArtist(it) },
                                     onToggleFavorite = { viewModel.toggleFavorite(it) },
                                     onAddToPlaylist = { viewModel.setSongForPlaylistPicker(it) },
                                     onAddToQueue = { viewModel.addToQueue(it) },
-                                    onPlayNext = { viewModel.playNext(it) }
+                                    onPlayNext = { viewModel.playNext(it) },
+                                    onRequestWeatherLocation = requestCoarseLocationForWeather,
+                                    onOpenBmkgCityPicker = { viewModel.setShowBmkgCityPicker(true) },
+                                    onRetryHomeSection = { key -> viewModel.retryHomeSection(key) },
+                                    onRefreshStreakSync = { viewModel.syncDailyStreakNow() },
+                                    onOpenMixDetail = { mix -> viewModel.openMixDetail(mix) },
+                                    onOpenMoodDetail = { mood -> viewModel.openMoodDetail(mood) },
+                                    onOpenGenreDetail = { genre -> viewModel.openGenreDetail(genre) },
+                                    onOpenVideoExternal = { url -> onOpenExternalBrowser(Uri.parse(url)) },
+                                    onDownloadSong = { viewModel.downloadSongOffline(it) },
+                                    onDeleteDownload = { viewModel.deleteDownloadedSong(it) }
                                 )
 
                                 AppTab.EXPLORE -> ExploreScreen(
@@ -270,49 +377,85 @@ private fun SoreviaRootApp(
                                     onSelectCategory = { viewModel.setSelectedCategory(it) },
                                     onSelectFilter = { viewModel.setExploreFilter(it) },
                                     onRefreshCatalog = { viewModel.refreshCatalog() },
+                                    onRetrySection = { key -> viewModel.retryHomeSection(key) },
                                     onOpenArtist = { viewModel.openArtistDetail(it) },
                                     onOpenAlbum = { viewModel.openAlbumDetail(it) },
+                                    onOpenMoodDetail = { mood -> viewModel.openMoodDetail(mood) },
+                                    onOpenGenreDetail = { genre -> viewModel.openGenreDetail(genre) },
                                     onPlaySong = ensureNotificationPermissionThenPlay,
                                     onToggleSaveAlbum = { viewModel.toggleSavedAlbum(it) },
                                     onToggleFollowArtist = { viewModel.toggleFollowedArtist(it) },
                                     onToggleFavorite = { viewModel.toggleFavorite(it) },
                                     onAddToPlaylist = { viewModel.setSongForPlaylistPicker(it) },
                                     onAddToQueue = { viewModel.addToQueue(it) },
-                                    onPlayNext = { viewModel.playNext(it) }
+                                    onPlayNext = { viewModel.playNext(it) },
+                                    onDownloadSong = { viewModel.downloadSongOffline(it) },
+                                    onDeleteDownload = { viewModel.deleteDownloadedSong(it) }
                                 )
 
                                 AppTab.LIBRARY -> LibraryScreen(
                                     uiState = uiState,
-                                    onSelectFilter = { viewModel.setLibraryFilter(it) },
                                     onSelectSort = { viewModel.setLibrarySort(it) },
-                                    onImportLocalMusic = {
-                                        localAudioPickerLauncher.launch(arrayOf("audio/*"))
-                                    },
                                     onCreatePlaylist = { viewModel.setShowCreatePlaylistDialog(true) },
                                     onEditPlaylist = { viewModel.setEditingPlaylist(it) },
                                     onOpenPlaylist = { viewModel.openPlaylist(it) },
+                                    onOpenCollection = { viewModel.openCollectionDetail(it) },
                                     onOpenAlbum = { viewModel.openAlbumDetail(it) },
                                     onOpenArtist = { viewModel.openArtistDetail(it) },
                                     onPlaySong = ensureNotificationPermissionThenPlay,
+                                    onShufflePlay = { viewModel.playShuffled(it) },
                                     onToggleSaveAlbum = { viewModel.toggleSavedAlbum(it) },
                                     onToggleFollowArtist = { viewModel.toggleFollowedArtist(it) },
                                     onToggleFavorite = { viewModel.toggleFavorite(it) },
                                     onAddToPlaylist = { viewModel.setSongForPlaylistPicker(it) },
                                     onAddToQueue = { viewModel.addToQueue(it) },
                                     onPlayNext = { viewModel.playNext(it) },
+                                    onDownloadSong = { viewModel.downloadSongOffline(it) },
+                                    onDeleteDownload = { viewModel.deleteDownloadedSong(it) },
                                     sortSongs = { list, sort -> viewModel.sortSongs(list, sort) }
                                 )
 
-                                AppTab.FAVORITES -> FavoritesScreen(
+                                AppTab.LISTEN_TOGETHER -> ListenTogetherScreen(
                                     uiState = uiState,
-                                    onPlaySong = ensureNotificationPermissionThenPlay,
-                                    onShufflePlay = { viewModel.playShuffled(it) },
-                                    onSelectSort = { viewModel.setFavoritesSort(it) },
-                                    onToggleFavorite = { viewModel.toggleFavorite(it) },
-                                    onAddToPlaylist = { viewModel.setSongForPlaylistPicker(it) },
-                                    onAddToQueue = { viewModel.addToQueue(it) },
-                                    onPlayNext = { viewModel.playNext(it) },
-                                    onOpenExplore = { viewModel.openExploreFromHome() }
+                                    onOpenAuthGate = { viewModel.setShowAuthGate(true) },
+                                    onOpenCreateRoom = { viewModel.openCreateRoomModal() },
+                                    onOpenJoinRoom = { viewModel.openJoinRoomModal() },
+                                    onSelectRoomTabSection = { viewModel.selectRoomTabSection(it) },
+                                    onCopyRoomCode = { code ->
+                                        viewModel.notifyToast("Kode room $code disalin.")
+                                    },
+                                    onLeaveOrCloseRoom = { viewModel.leaveOrCloseListeningRoom() },
+                                    onHostCloseRoom = { viewModel.hostCloseListeningRoom() },
+                                    onExitAfterRoomEnded = { viewModel.exitAfterRoomEnded() },
+                                    onPlayPause = { viewModel.togglePlayPause() },
+                                    onNext = { viewModel.skipNext() },
+                                    onPrevious = { viewModel.skipPrevious() },
+                                    onSeek = { viewModel.seekTo(it) },
+                                    onListenerSeekBlocked = {
+                                        viewModel.notifyToast("Hanya Host yang dapat mengontrol pemutaran room.")
+                                    },
+                                    onOpenAddSongModal = { viewModel.openAddSongToRoomModal() },
+                                    onHostPlayTrack = { track ->
+                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                            ContextCompat.checkSelfPermission(
+                                                context,
+                                                Manifest.permission.POST_NOTIFICATIONS
+                                            ) != PackageManager.PERMISSION_GRANTED
+                                        ) {
+                                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                        }
+                                        viewModel.hostPlayRoomTrack(track)
+                                    },
+                                    onHostMoveQueueItem = { from, to -> viewModel.hostMoveRoomQueueItem(from, to) },
+                                    onHostRemoveQueueItem = { itemId -> viewModel.hostRemoveRoomQueueItem(itemId) },
+                                    onHostKickMember = { userId -> viewModel.hostKickRoomMember(userId) },
+                                    onSendChatMessage = { msg, onAccepted ->
+                                        viewModel.sendRoomChatMessage(msg, onAccepted)
+                                    },
+                                    onLoadOlderChatMessages = { viewModel.loadOlderRoomChatMessages() },
+                                    onRetryChatMessages = { viewModel.retryLoadRoomMessages() },
+                                    onClearChatError = { viewModel.clearRoomChatError() },
+                                    onRetryLyrics = { viewModel.retryLyrics() }
                                 )
 
                                 AppTab.PROFILE -> ProfileScreen(
@@ -371,23 +514,48 @@ private fun SoreviaRootApp(
                         )
                     }
 
+                    uiState.discoveryDetailModal?.let { discoveryModal ->
+                        DiscoveryDetailModal(
+                            state = discoveryModal,
+                            currentSongId = uiState.playerState.currentSong?.id,
+                            isPlaying = uiState.playerState.isPlaying,
+                            highContrast = hc,
+                            compact = uiState.compactLayout,
+                            onDismiss = { viewModel.closeDiscoveryDetail() },
+                            onRetry = { viewModel.retryDiscoveryDetail() },
+                            onLoadMore = { viewModel.loadMoreDiscoveryCategory() },
+                            onPlaySong = ensureNotificationPermissionThenPlay,
+                            onShufflePlay = { songs -> viewModel.playShuffled(songs) },
+                            onToggleFavorite = { viewModel.toggleFavorite(it) },
+                            onAddToPlaylist = { viewModel.setSongForPlaylistPicker(it) },
+                            onAddToQueue = { viewModel.addToQueue(it) },
+                            onPlayNext = { viewModel.playNext(it) }
+                        )
+                    }
+
                     // Floating MiniPlayer + Floating Liquid Glass Bottom Navigation
                     val hideBottomNav = uiState.selectedPlaylist != null ||
+                        uiState.activeCollectionDetail != null ||
                         uiState.artistDetailModal != null ||
-                        uiState.albumDetailModal != null
+                        uiState.albumDetailModal != null ||
+                        uiState.discoveryDetailModal != null
+                    val hideMiniPlayerInRoom = uiState.currentTab == AppTab.LISTEN_TOGETHER &&
+                        uiState.listenTogether.isInRoom
                     if (!uiState.isPlayerExpanded) {
                         Column(
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
                                 .fillMaxWidth()
                         ) {
-                            MiniPlayer(
-                                playerState = uiState.playerState,
-                                onExpandClick = { viewModel.setPlayerExpanded(true) },
-                                onPlayPauseClick = { viewModel.togglePlayPause() },
-                                onNextClick = { viewModel.skipNext() },
-                                highContrast = hc
-                            )
+                            if (!hideMiniPlayerInRoom) {
+                                MiniPlayer(
+                                    playerState = uiState.playerState,
+                                    onExpandClick = { viewModel.setPlayerExpanded(true) },
+                                    onPlayPauseClick = { viewModel.togglePlayPause() },
+                                    onNextClick = { viewModel.skipNext() },
+                                    highContrast = hc
+                                )
+                            }
                             if (!isWideScreen && !hideBottomNav) {
                                 BottomNavigation(
                                     currentTab = uiState.currentTab,
@@ -443,7 +611,9 @@ private fun SoreviaRootApp(
         CreatePlaylistModal(
             highContrast = hc,
             onDismiss = { viewModel.setShowCreatePlaylistDialog(false) },
-            onCreate = { name, desc -> viewModel.createPlaylist(name, desc) }
+            onCreate = { name, desc, coverUrl, coverUri, isPublic ->
+                viewModel.createPlaylist(name, desc, coverUrl, coverUri, isPublic)
+            }
         )
     }
 
@@ -452,7 +622,43 @@ private fun SoreviaRootApp(
             playlist = playlist,
             highContrast = hc,
             onDismiss = { viewModel.setEditingPlaylist(null) },
-            onSave = { newName, newDesc -> viewModel.renamePlaylist(playlist, newName, newDesc) }
+            onSave = { newName, newDesc, coverUrl, coverUri, isPublic ->
+                viewModel.updatePlaylist(playlist, newName, newDesc, coverUrl, coverUri, isPublic)
+            }
+        )
+    }
+
+    uiState.playlistToDeleteConfirm?.let { playlist ->
+        DeletePlaylistConfirmModal(
+            playlist = playlist,
+            highContrast = hc,
+            onDismiss = { viewModel.requestDeletePlaylist(null) },
+            onConfirm = { viewModel.confirmDeletePlaylist() }
+        )
+    }
+
+    uiState.playlistForAddSongs?.let { playlist ->
+        PlaylistAddSongsModal(
+            playlist = playlist,
+            catalogSongs = uiState.allSongs,
+            searchQuery = uiState.addSongsSearchQuery,
+            searchResults = uiState.addSongsSearchResults,
+            isSearching = uiState.isSearchingAddSongs,
+            highContrast = hc,
+            onSearchQueryChange = { viewModel.setAddSongsSearchQuery(it) },
+            onDismiss = { viewModel.openPlaylistAddSongsModal(null) },
+            onAddSongs = { picked -> viewModel.addSongsToPlaylistBatch(playlist.id, picked) }
+        )
+    }
+
+    uiState.editingUploadedTrack?.let { uploadedEntry ->
+        EditUploadedTrackModal(
+            entry = uploadedEntry,
+            highContrast = hc,
+            onDismiss = { viewModel.setEditingUploadedTrack(null) },
+            onSave = { title, artist, album ->
+                viewModel.updateUploadedTrackMetadata(uploadedEntry.song.id, title, artist, album)
+            }
         )
     }
 
@@ -492,6 +698,65 @@ private fun SoreviaRootApp(
             onRemoveIndex = { idx -> viewModel.removeFromQueue(idx) },
             onMoveItem = { from, to -> viewModel.moveQueueItem(from, to) },
             onClearUpcoming = { viewModel.clearUpcomingQueue() }
+        )
+    }
+
+    if (uiState.showBmkgCityPickerModal) {
+        BmkgCityPickerModal(
+            selectedAdm4 = uiState.weatherSection.selectedRegion?.adm4,
+            highContrast = hc,
+            onSelectRegion = { region -> viewModel.selectBmkgCity(region) },
+            onUseDeviceLocation = {
+                viewModel.setShowBmkgCityPicker(false)
+                requestCoarseLocationForWeather()
+            },
+            onDismiss = { viewModel.setShowBmkgCityPicker(false) }
+        )
+    }
+
+    if (uiState.listenTogether.showCreateRoomModal) {
+        CreateRoomModal(
+            isCreating = uiState.listenTogether.isCreatingRoom,
+            errorMessage = uiState.listenTogether.formError,
+            highContrast = hc,
+            onDismiss = { viewModel.dismissCreateRoomModal() },
+            onCreateRoom = { roomName -> viewModel.createListeningRoom(roomName) }
+        )
+    }
+
+    uiState.listenTogether.pendingCreatedRoom?.let { createdRoom ->
+        RoomCreatedModal(
+            room = createdRoom,
+            highContrast = hc,
+            onCopyCode = { code -> viewModel.notifyToast("Kode room $code disalin.") },
+            onStartListening = { viewModel.dismissPendingCreatedRoomPrompt() }
+        )
+    }
+
+    if (uiState.listenTogether.showJoinRoomModal) {
+        JoinRoomModal(
+            isJoining = uiState.listenTogether.isJoiningRoom,
+            errorMessage = uiState.listenTogether.formError,
+            highContrast = hc,
+            onDismiss = { viewModel.dismissJoinRoomModal() },
+            onJoinRoom = { code -> viewModel.joinListeningRoom(code) }
+        )
+    }
+
+    if (uiState.listenTogether.showAddSongModal) {
+        AddSongToRoomModal(
+            catalogSongs = uiState.allSongs,
+            searchQuery = uiState.listenTogether.addSongQuery,
+            searchResults = uiState.listenTogether.addSongResults,
+            isSearching = uiState.listenTogether.isSearchingAddSong,
+            highContrast = hc,
+            onSearchQueryChange = { viewModel.setAddSongToRoomSearchQuery(it) },
+            onDismiss = { viewModel.closeAddSongToRoomModal() },
+            onPlayNow = { song ->
+                viewModel.hostPlayRoomTrack(song)
+                viewModel.closeAddSongToRoomModal()
+            },
+            onAddToQueue = { song -> viewModel.hostAddSongToRoomQueue(song) }
         )
     }
 }
