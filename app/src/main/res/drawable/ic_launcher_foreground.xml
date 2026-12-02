@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Subtle translucent white glass ring -->
+    <path
+        android:fillColor="#29FFFFFF"
+        android:pathData="M54,23 A31,31 0 1,0 54,85 A31,31 0 1,0 54,23 Z M54,26 A28,28 0 1,1 54,82 A28,28 0 1,1 54,26 Z" />
+    <!-- Pure white equalizer emblem inside safe zone -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M34,47 L40,47 L40,61 L34,61 Z M44,36 L50,36 L50,72 L44,72 Z M54,29 L60,29 L60,79 L54,79 Z M64,40 L70,40 L70,68 L64,68 Z" />
+</vector>

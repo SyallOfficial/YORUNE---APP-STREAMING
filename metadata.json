@@ -1,0 +1,6 @@
+{
+  "name": "SOREVIA",
+  "description": "Your Music, Your Space. SOREVIA Android Music Application — Pure Black & White Liquid Glass.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
